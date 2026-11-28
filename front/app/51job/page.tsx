@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import Link from 'next/link'
 import { createSSEWithBackoff } from '@/lib/sse'
 import { BiLogOut, BiSave, BiBriefcase, BiPlay, BiStop } from 'react-icons/bi'
 import { Button } from '@/components/ui/button'
@@ -12,6 +13,7 @@ import PageHeader from '@/app/components/PageHeader'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import AnalysisContent from '@/app/51job/analysis/AnalysisContent'
 import { API_BASE } from '@/lib/api'
+import { PLATFORM_REVIEW_LINK_LABEL, platformReviewHref } from '@/lib/sidebar-navigation'
 
 interface Job51Config {
   id?: number
@@ -405,6 +407,9 @@ export default function Job51Page() {
         accentBgClass="bg-blue-500"
         actions={
           <div className="flex items-center gap-2">
+            <Button asChild variant="outline" size="sm" className="rounded-full px-4 shadow">
+              <Link href={platformReviewHref('JOB51')}>{PLATFORM_REVIEW_LINK_LABEL}</Link>
+            </Button>
             {checkingLogin ? (
               <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
                 <BiPlay className="mr-1" /> 检查登录中...

@@ -1,15 +1,44 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname } from 'next/navigation'
-import { useEffect, useState } from 'react'
-import { BiEnvelope, BiBriefcase, BiSearch, BiTask, BiUserCircle, BiBrain, BiCompass, BiMoon, BiSun } from 'react-icons/bi'
+import { usePathname, useSearchParams } from 'next/navigation'
+import { Suspense, useEffect, useState } from 'react'
+import { BiEnvelope, BiBriefcase, BiSearch, BiTask, BiUserCircle, BiBrain, BiGlobe, BiBuildings, BiMoon, BiSun } from 'react-icons/bi'
+import type { IconType } from 'react-icons'
 import { motion } from 'framer-motion'
 import { useTheme } from 'next-themes'
 import { API_BASE } from '@/lib/api'
+import {
+  isSidebarEntryActive,
+  sidebarEntries,
+  type SidebarEntryId,
+} from '@/lib/sidebar-navigation'
 
-export default function Sidebar() {
+/** 入口图标与配色只属于展示；链接与选中态来自纯模型 sidebar-navigation。 */
+const entryIcons: Record<SidebarEntryId, IconType> = {
+  review: BiBriefcase,
+  boss: BiBriefcase,
+  liepin: BiSearch,
+  job51: BiTask,
+  zhilian: BiUserCircle,
+  offertoday: BiGlobe,
+  jobsdb: BiBuildings,
+}
+
+const entryColors: Record<SidebarEntryId, string> = {
+  review: 'text-emerald-300',
+  boss: 'text-indigo-300',
+  liepin: 'text-purple-300',
+  job51: 'text-blue-300',
+  zhilian: 'text-cyan-300',
+  offertoday: 'text-teal-300',
+  jobsdb: 'text-amber-300',
+}
+
+function SidebarContent() {
   const pathname = usePathname()
+  const searchParams = useSearchParams()
+  const channel = searchParams.get('channel')
   const { theme, setTheme } = useTheme()
   const [mounted, setMounted] = useState(false)
 
@@ -64,18 +93,11 @@ export default function Sidebar() {
   }, [])
 
   const envGroup = [
-    { href: '/workbench', icon: BiBriefcase, label: '求职工作台', color: 'text-emerald-300' },
     { href: '/env-config', icon: BiEnvelope, label: '环境配置', color: 'text-cyan-300' },
     { href: '/ai-config', icon: BiBrain, label: 'AI配置', color: 'text-purple-300' },
   ]
 
-  const platformGroup = [
-    { href: '/platforms', icon: BiCompass, label: '平台导航', color: 'text-sky-300' },
-    { href: '/boss', icon: BiBriefcase, label: 'Boss直聘', color: 'text-indigo-300' },
-    { href: '/liepin', icon: BiSearch, label: '猎聘', color: 'text-purple-300' },
-    { href: '/51job', icon: BiTask, label: '51job', color: 'text-blue-300' },
-    { href: '/zhilian', icon: BiUserCircle, label: '智联招聘', color: 'text-cyan-300' },
-  ]
+  const platforms = sidebarEntries()
 
   return (
     <motion.div
@@ -151,7 +173,7 @@ export default function Sidebar() {
       <nav className="p-4 space-y-4 overflow-y-auto h-[calc(100vh-280px)]">
         {/* 环境配置分组 */}
         <div>
-          <div className="px-4 py-2 text-white dark:text-waterloo text-xs uppercase tracking-wide">工作台与环境</div>
+          <div className="px-4 py-2 text-white dark:text-waterloo text-xs uppercase tracking-wide">环境与 AI</div>
           <div className="space-y-2">
             {envGroup.map((item, index) => {
               const Icon = item.icon
@@ -187,22 +209,24 @@ export default function Sidebar() {
           </div>
         </div>
 
-        {/* 平台配置分组 */}
+        {/* 岗位审核 + 六个平台：同级入口，各自恰好一次 */}
         <div>
-          <div className="px-4 py-2 text-white dark:text-waterloo text-xs uppercase tracking-wide">平台配置</div>
+          <div className="px-4 py-2 text-white dark:text-waterloo text-xs uppercase tracking-wide">岗位与平台</div>
           <div className="space-y-2">
-            {platformGroup.map((item, index) => {
-              const Icon = item.icon
-              const isActive = pathname === item.href
+            {platforms.map((item, index) => {
+              const Icon = entryIcons[item.id]
+              const isActive = isSidebarEntryActive(item, pathname, channel)
               return (
                 <motion.div
-                  key={item.href}
+                  key={item.id}
                   initial={{ x: -20, opacity: 0 }}
                   animate={{ x: 0, opacity: 1 }}
                   transition={{ delay: 0.1 * index + 0.5, duration: 0.3 }}
                 >
                   <Link
                     href={item.href}
+                    data-sidebar-entry={item.id}
+                    aria-current={isActive ? 'page' : undefined}
                     className={`
                       group flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-300
                       ${isActive
@@ -211,7 +235,7 @@ export default function Sidebar() {
                       }
                     `}
                   >
-                    <Icon className={`text-xl ${isActive ? 'text-cyan-300' : item.color} group-hover:scale-110 transition-transform`} />
+                    <Icon className={`text-xl ${isActive ? 'text-cyan-300' : entryColors[item.id]} group-hover:scale-110 transition-transform`} />
                     <span className="font-medium">{item.label}</span>
                     {isActive && (
                       <div className="ml-auto">
@@ -239,5 +263,14 @@ export default function Sidebar() {
         </div>
       </motion.div>
     </motion.div>
+  )
+}
+
+export default function Sidebar() {
+  // 静态导出：useSearchParams 必须位于 Suspense 边界内，否则 next build 失败。
+  return (
+    <Suspense fallback={null}>
+      <SidebarContent />
+    </Suspense>
   )
 }

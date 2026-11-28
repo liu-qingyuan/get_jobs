@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from 'react'
 import Image from 'next/image'
+import Link from 'next/link'
 import { createSSEWithBackoff } from '@/lib/sse'
 import { createPortal } from 'react-dom'
 import { BiBriefcase, BiSave, BiSearch, BiMap, BiMoney, BiBuilding, BiTime, BiBarChart, BiTrash, BiPlus, BiPlay, BiStop, BiLogOut, BiImage, BiUpload, BiZoomIn, BiX } from 'react-icons/bi'
@@ -14,6 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import PageHeader from '@/app/components/PageHeader'
 import AnalysisContent from '@/app/boss/analysis/AnalysisContent'
 import { API_BASE } from '@/lib/api'
+import { PLATFORM_REVIEW_LINK_LABEL, platformReviewHref } from '@/lib/sidebar-navigation'
 
 interface BossConfig {
   id?: number
@@ -685,6 +687,9 @@ export default function BossPage() {
         accentBgClass="bg-teal-500"
         actions={
           <div className="flex items-center gap-2">
+            <Button asChild variant="outline" size="sm" className="rounded-full px-4 shadow">
+              <Link href={platformReviewHref('BOSS')}>{PLATFORM_REVIEW_LINK_LABEL}</Link>
+            </Button>
             {checkingLogin ? (
               <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
                 <BiPlay className="mr-1" /> 检查登录中...
