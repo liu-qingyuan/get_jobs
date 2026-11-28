@@ -84,28 +84,34 @@ public final class WorkbenchService {
     private boolean chatTask(ObjectNode task) { return chat.isChat(task); }
 
     public ObjectNode state() {
-        return store.write(c -> {
-            var result = json.createObjectNode();
-            result.set("facts", store.list(c, "fact"));
-            result.set("resumes", store.list(c, "resume"));
-            result.set("materials", materials.workspace(c));
-            result.set("scope", scope.workspace(c));
-            result.set("candidates", candidates.workspace(c));
-            result.set("preparations", preparation.workspace(c));
-            result.set("workflow", workflow.workspace(c));
-            result.set("projects", projects.workspace(c));
-            var tasks = store.list(c, "task");
-            tasks.forEach(task -> {
-                ((ObjectNode) task).remove("tokenHash");
-                bossMessages.annotate((ObjectNode) task);
-            });
-            result.set("tasks", tasks);
-            result.set("jobsdbAttempts", store.list(c, "jobsdb_attempt"));
-            var platforms = legacy.platforms();
-            platforms.put("offerTodayUrl", "https://www.offertoday.com/hk/recommend");
-            result.set("platforms", platforms);
-            return result;
+        return store.write(this::state);
+    }
+
+    ObjectNode readState() {
+        return store.read(this::state);
+    }
+
+    private ObjectNode state(Connection c) throws Exception {
+        var result = json.createObjectNode();
+        result.set("facts", store.list(c, "fact"));
+        result.set("resumes", store.list(c, "resume"));
+        result.set("materials", materials.workspace(c));
+        result.set("scope", scope.workspace(c));
+        result.set("candidates", candidates.workspace(c));
+        result.set("preparations", preparation.workspace(c));
+        result.set("workflow", workflow.workspace(c));
+        result.set("projects", projects.workspace(c));
+        var tasks = store.list(c, "task");
+        tasks.forEach(task -> {
+            ((ObjectNode) task).remove("tokenHash");
+            bossMessages.annotate((ObjectNode) task);
         });
+        result.set("tasks", tasks);
+        result.set("jobsdbAttempts", store.list(c, "jobsdb_attempt"));
+        var platforms = legacy.platforms();
+        platforms.put("offerTodayUrl", "https://www.offertoday.com/hk/recommend");
+        result.set("platforms", platforms);
+        return result;
     }
 
     public ObjectNode saveFact(ObjectNode input) {

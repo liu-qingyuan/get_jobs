@@ -75,6 +75,9 @@ class WorkbenchJobsDbHttpTest {
             assertTrue(current.path("jobsdbAttempts").isEmpty());
             assertTrue(current.at("/preparations/packages").isEmpty());
             assertEquals(0, current.at("/scope/usage/outbound").asInt(-1));
+            var readOnly = json.readTree(http.perform(get("/api/workbench/state").param("refreshMatching", "false"))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+            assertEquals(current, readOnly, "Read-only state includes the same JobsDB history and audit fields");
             assertArrayEquals(original, Files.readAllBytes(ledger), "History reads must leave the authoritative ledger unchanged");
         }
     }

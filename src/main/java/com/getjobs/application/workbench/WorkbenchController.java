@@ -17,9 +17,17 @@ public class WorkbenchController {
     private final WorkbenchRunner runner;
     public WorkbenchController(WorkbenchService service, WorkbenchRunner runner) { this.service = service; this.runner = runner; }
 
-    @GetMapping("/state") public ObjectNode state() {
-        runner.refreshMatching();
-        var state = service.state(); state.set("runtime", runner.runtime()); return state;
+    @GetMapping("/state")
+    public ObjectNode state(@RequestParam(name = "refreshMatching", defaultValue = "true") String refreshMatching) {
+        ObjectNode state;
+        if ("false".equals(refreshMatching)) {
+            state = service.readState();
+        } else {
+            runner.refreshMatching();
+            state = service.state();
+        }
+        state.set("runtime", runner.runtime());
+        return state;
     }
     /** One intent advances all stages; resumes only known-unsent checkpoints after revalidation. */
     @PostMapping("/cycles") public ObjectNode startCycle(@RequestBody ObjectNode input) { return runner.startCycle(input, null); }
