@@ -11,10 +11,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import PageHeader from '@/app/components/PageHeader'
+import PlatformWorkspace from '@/app/components/PlatformWorkspace'
+import ExecutionAudit from '@/app/components/ExecutionAudit'
 import AnalysisContent from '@/app/boss/analysis/AnalysisContent'
 import { API_BASE } from '@/lib/api'
+import { BOSS_WORKSPACE } from '@/lib/platform-workspace'
 import { PLATFORM_REVIEW_LINK_LABEL, platformReviewHref } from '@/lib/sidebar-navigation'
 
 interface BossConfig {
@@ -673,57 +675,55 @@ export default function BossPage() {
     }
   }
 
-  if (loading) {
-    return <div className="flex items-center justify-center h-screen">加载中...</div>
-  }
+  const header = (
+    <PageHeader
+      icon={<BiBriefcase className="text-2xl" />}
+      title="Boss直聘配置"
+      subtitle="配置Boss直聘平台的求职参数"
+      iconClass="text-white"
+      accentBgClass="bg-teal-500"
+      actions={
+        <div className="flex items-center gap-2">
+          <Button asChild variant="outline" size="sm" className="rounded-full px-4 shadow">
+            <Link href={platformReviewHref(BOSS_WORKSPACE.channel)}>{PLATFORM_REVIEW_LINK_LABEL}</Link>
+          </Button>
+          {checkingLogin ? (
+            <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
+              <BiPlay className="mr-1" /> 检查登录中...
+            </Button>
+          ) : !isLoggedIn ? (
+            <Button size="sm" onClick={handleOpenLogin} disabled={loading || openingLogin || isDelivering} className="rounded-full px-4 shadow">
+              <BiPlay className="mr-1" /> {openingLogin ? '正在打开登录页…' : '打开 Boss 登录浏览器'}
+            </Button>
+          ) : isDelivering ? (
+            <Button onClick={handleStopDelivery} size="sm" className="rounded-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-600 hover:to-rose-700 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
+              <BiStop className="mr-1" /> 停止投递
+            </Button>
+          ) : (
+            <Button onClick={handleStartDelivery} disabled={loading} size="sm" className="rounded-full bg-gradient-to-r from-teal-500 to-green-500 hover:from-teal-600 hover:to-green-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
+              <BiPlay className="mr-1" /> {config.debugger === 1 ? '开始扫描（不投递）' : '开始单岗核验'}
+            </Button>
+          )}
+          <Button onClick={() => setShowLogoutDialog(true)} disabled={loading} size="sm" className="rounded-full bg-gradient-to-r from-red-500 to-pink-500 hover:from-red-600 hover:to-pink-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
+            <BiLogOut className="mr-1" /> 退出登录
+          </Button>
+          <Button onClick={() => handleSave(false)} disabled={loading} size="sm" className="rounded-full bg-gradient-to-r from-blue-500 to-indigo-500 hover:from-blue-600 hover:to-indigo-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
+            <BiSave className="mr-1" /> 保存配置
+          </Button>
+        </div>
+      }
+    />
+  )
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        icon={<BiBriefcase className="text-2xl" />}
-        title="Boss直聘配置"
-        subtitle="配置Boss直聘平台的求职参数"
-        iconClass="text-white"
-        accentBgClass="bg-teal-500"
-        actions={
-          <div className="flex items-center gap-2">
-            <Button asChild variant="outline" size="sm" className="rounded-full px-4 shadow">
-              <Link href={platformReviewHref('BOSS')}>{PLATFORM_REVIEW_LINK_LABEL}</Link>
-            </Button>
-            {checkingLogin ? (
-              <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
-                <BiPlay className="mr-1" /> 检查登录中...
-              </Button>
-            ) : !isLoggedIn ? (
-              <Button size="sm" onClick={handleOpenLogin} disabled={openingLogin || isDelivering} className="rounded-full px-4 shadow">
-                <BiPlay className="mr-1" /> {openingLogin ? '正在打开登录页…' : '打开 Boss 登录浏览器'}
-              </Button>
-            ) : isDelivering ? (
-              <Button onClick={handleStopDelivery} size="sm" className="rounded-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-600 hover:to-rose-700 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
-                <BiStop className="mr-1" /> 停止投递
-              </Button>
-            ) : (
-              <Button onClick={handleStartDelivery} size="sm" className="rounded-full bg-gradient-to-r from-teal-500 to-green-500 hover:from-teal-600 hover:to-green-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
-                <BiPlay className="mr-1" /> {config.debugger === 1 ? '开始扫描（不投递）' : '开始单岗核验'}
-              </Button>
-            )}
-            <Button onClick={() => setShowLogoutDialog(true)} size="sm" className="rounded-full bg-gradient-to-r from-red-500 to-pink-500 hover:from-red-600 hover:to-pink-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
-              <BiLogOut className="mr-1" /> 退出登录
-            </Button>
-            <Button onClick={() => handleSave(false)} size="sm" className="rounded-full bg-gradient-to-r from-blue-500 to-indigo-500 hover:from-blue-600 hover:to-indigo-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
-              <BiSave className="mr-1" /> 保存配置
-            </Button>
-          </div>
-        }
-      />
-
-      <Tabs defaultValue="config" className="w-full">
-        <TabsList className="grid w-full grid-cols-2">
-          <TabsTrigger value="config">平台配置</TabsTrigger>
-          <TabsTrigger value="analytics">投递分析</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="config" className="space-y-6 mt-6">
+      <PlatformWorkspace
+        platform={BOSS_WORKSPACE}
+        analysis={<AnalysisContent />}
+        executionAudit={ExecutionAudit}
+        header={header}
+      >
+        {loading ? <p role="status">加载中...</p> : <>
           {/* 平台说明 */}
           <Card className="animate-in fade-in slide-in-from-bottom-5 duration-700">
             <CardHeader>
@@ -1200,13 +1200,8 @@ export default function BossPage() {
           </CardContent>
         </Card>
 
-        
-        </TabsContent>
-
-        <TabsContent value="analytics" className="space-y-6 mt-6">
-          <AnalysisContent />
-        </TabsContent>
-      </Tabs>
+        </>}
+      </PlatformWorkspace>
 
       {/* 图片简历大图预览 */}
       {showResumePreview && resumePreviewUrl && createPortal(

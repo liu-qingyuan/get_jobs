@@ -11,9 +11,9 @@ import MaterialBaseline from './MaterialBaseline'
 import ScopePolicyPanel from './ScopePolicy'
 import Candidates from './Candidates'
 import ReviewCards from './ReviewCards'
+import { useReviewCards } from './useReviewCards'
 import {
   canonicalReviewChannel,
-  type JobReviewCard,
   type ReviewFilter,
 } from '@/lib/review-cards'
 import {
@@ -81,14 +81,11 @@ function WorkbenchPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [view, setView] = useState<'review' | 'audit'>('review')
   const [tab, setTab] = useState('candidates')
-  const [cards, setCards] = useState<JobReviewCard[]>([])
-  const [cardsLoading, setCardsLoading] = useState(true)
-  const [cardsError, setCardsError] = useState('')
+  const { cards, loading: cardsLoading, error: cardsError, loadCards } = useReviewCards()
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('ALL')
   const [reviewChannel, setReviewChannel] = useState('')
   const [reviewReady, setReviewReady] = useState(false)
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null)
-  const cardsRequest = useRef(0)
   const [newAlerts, setNewAlerts] = useState<string[]>([])
   const [notifications, setNotifications] = useState(false)
   const seenStates = useRef<Map<string, TaskState> | null>(null)
@@ -151,24 +148,6 @@ function WorkbenchPage() {
     } finally {
       setLoading(false)
       loadingRef.current = false
-    }
-  }, [])
-
-  const loadCards = useCallback(async (channel: string) => {
-    const sequence = ++cardsRequest.current
-    setCardsLoading(true)
-    setCardsError('')
-    try {
-      const query = channel ? `?channel=${encodeURIComponent(channel)}` : ''
-      const response = await workbenchGet<{ cards: JobReviewCard[] }>(`/review-cards${query}`)
-      if (sequence !== cardsRequest.current) return
-      setCards(Array.isArray(response.cards) ? response.cards : [])
-    } catch (error) {
-      if (sequence !== cardsRequest.current) return
-      // 保留页头、筛选和中文错误；绝不换入样例卡或虚构分数。
-      setCardsError(errorText(error))
-    } finally {
-      if (sequence === cardsRequest.current) setCardsLoading(false)
     }
   }, [])
 

@@ -41,10 +41,10 @@ type Props = {
   channel: string
   selectedId: string | null
   onFilter: (filter: ReviewFilter) => void
-  onChannel: (channel: string) => void
+  onChannel?: (channel: string) => void
   onSelect: (candidateId: string) => void
   onRefresh: () => void
-  onOpenAudit: () => void
+  onOpenAudit?: () => void
 }
 
 function date(value: string): string {
@@ -74,16 +74,18 @@ export default function ReviewCards({
   cards, loading, error, filter, channel, selectedId,
   onFilter, onChannel, onSelect, onRefresh, onOpenAudit,
 }: Props) {
-  const visible = useMemo(() => filterReviewCards(cards, { filter, channel }), [cards, filter, channel])
+  const channelCards = useMemo(() => filterReviewCards(cards, { channel }), [cards, channel])
+  const visible = useMemo(() => filterReviewCards(channelCards, { filter }), [channelCards, filter])
   const effectiveSelectedId = selectVisibleReviewCard(visible, selectedId)
   const selected = visible.find(card => card.candidateId === effectiveSelectedId) ?? visible[0]
+  const fixedPlatform = onChannel ? '' : reviewChannelLabel(channel)
 
   return <div className="space-y-4">
     <section className={panel} aria-label="岗位审核筛选">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">岗位审核</h2>
-          <p className={`${small} mt-1`}>只读岗位卡：一次读取同时给出列表和详情；看卡不创建任务、不加入准备、不调用平台。审计内容在最后的「高级 / 审计」。</p>
+          <p className={`${small} mt-1`}>只读岗位卡：一次读取同时给出列表和详情；看卡不创建任务、不加入准备、不调用平台。{onOpenAudit && '审计内容在最后的「高级 / 审计」。'}</p>
         </div>
         <Button variant="outline" size="sm" onClick={onRefresh} disabled={loading}>刷新岗位卡</Button>
       </div>
@@ -101,7 +103,7 @@ export default function ReviewCards({
           }`}
         >{item.label}</button>)}
       </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      {onChannel && <div className="mt-3 flex flex-wrap items-center gap-2">
         <label className={small} htmlFor="review-channel">平台渠道</label>
         <select
           id="review-channel"
@@ -113,7 +115,7 @@ export default function ReviewCards({
           {channelOptions.map(item => <option key={item} value={item}>{REVIEW_CHANNEL_LABELS[item]}</option>)}
         </select>
         {channel && <button type="button" onClick={() => onChannel('')} className="text-sm text-indigo-700 underline dark:text-indigo-300">返回岗位审核（全部渠道）</button>}
-      </div>
+      </div>}
     </section>
 
     {error && <p role="alert" data-testid="review-cards-error" className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-sm text-rose-800 dark:border-rose-800 dark:bg-rose-950 dark:text-rose-200">
@@ -122,16 +124,16 @@ export default function ReviewCards({
 
     {loading && <p role="status" className={small}>正在读取岗位审核卡片…</p>}
 
-    {!loading && !error && cards.length === 0 && <section className={panel} aria-label="岗位审核空态">
-      <h2 className="text-lg font-semibold">{channel ? '该渠道暂无候选岗位' : '暂无岗位审核卡片'}</h2>
-      <p className={`${small} mt-2`}>{channel
+    {!loading && !error && channelCards.length === 0 && <section className={panel} aria-label="岗位审核空态">
+      <h2 className="text-lg font-semibold">{fixedPlatform ? `${fixedPlatform} 暂无候选岗位` : channel ? '该渠道暂无候选岗位' : '暂无岗位审核卡片'}</h2>
+      {!fixedPlatform && <p className={`${small} mt-2`}>{channel
         ? '当前渠道没有真实候选岗位；不会显示样例卡或虚构分数。可返回全部渠道，或到「高级 / 审计」核对范围与发现进展。'
-        : '当前没有真实候选岗位；不会显示样例卡或虚构分数。请先在「高级 / 审计」中确认求职范围并完成只读发现。'}</p>
-      {channel && <Button variant="outline" size="sm" className="mt-3" onClick={() => onChannel('')}>返回岗位审核（全部渠道）</Button>}
+        : '当前没有真实候选岗位；不会显示样例卡或虚构分数。请先在「高级 / 审计」中确认求职范围并完成只读发现。'}</p>}
+      {channel && onChannel && <Button variant="outline" size="sm" className="mt-3" onClick={() => onChannel('')}>返回岗位审核（全部渠道）</Button>}
     </section>}
 
-    {!loading && !error && cards.length > 0 && visible.length === 0 && <section className={panel} aria-label="岗位审核筛选空态">
-      <h2 className="text-lg font-semibold">当前筛选没有岗位</h2>
+    {!loading && !error && channelCards.length > 0 && visible.length === 0 && <section className={panel} aria-label="岗位审核筛选空态">
+      <h2 className="text-lg font-semibold">{fixedPlatform && `${fixedPlatform} `}当前筛选没有岗位</h2>
       <p className={`${small} mt-2`}>没有卡片符合“{REVIEW_FILTERS.find(item => item.id === filter)?.label ?? '当前'}”筛选；已保留查询顺序和渠道范围，未展示其他岗位详情。</p>
       <Button variant="outline" size="sm" className="mt-3" onClick={() => onFilter('ALL')}>查看全部状态</Button>
     </section>}
@@ -172,7 +174,7 @@ export default function ReviewCards({
   </div>
 }
 
-function ReviewDetail({ card, onOpenAudit }: { card: JobReviewCard; onOpenAudit: () => void }) {
+function ReviewDetail({ card, onOpenAudit }: { card: JobReviewCard; onOpenAudit?: () => void }) {
   const gaps = card.requirements.filter(item => item.gap)
   return <div className="space-y-4">
     <div>
@@ -232,6 +234,6 @@ function ReviewDetail({ card, onOpenAudit }: { card: JobReviewCard; onOpenAudit:
       <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800"><dt className="font-semibold">下一步</dt><dd className="mt-1 whitespace-pre-wrap break-words">{card.nextAction || '暂无建议'}</dd></div>
     </dl>
     <p className={`${small} whitespace-pre-wrap`}>下一步仅为文字；看卡是只读动作，不会创建任务或记录，不会加入准备、生成材料、扣预算、启动执行或发送。</p>
-    {card.status === 'ANALYSIS_EXCEPTION' && <Button type="button" variant="outline" size="sm" onClick={onOpenAudit}>高级 / 审计</Button>}
+    {card.status === 'ANALYSIS_EXCEPTION' && onOpenAudit && <Button type="button" variant="outline" size="sm" onClick={onOpenAudit}>高级 / 审计</Button>}
   </div>
 }
