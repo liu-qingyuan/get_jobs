@@ -1,9 +1,10 @@
 'use client'
 
-import { useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { projectExecutionAttempts } from '@/lib/execution-audit'
+import { projectJobsDbDelivery, projectJobsDbLedger } from '@/lib/jobsdb-workspace'
 import { reviewChannelLabel } from '@/lib/review-cards'
 import { workbenchGet, type Task, type WorkbenchState } from '@/lib/workbench'
 import { EVENT_NAMES } from '@/lib/workbench-task-actions'
@@ -16,72 +17,89 @@ export interface ExecutionAuditProps {
 }
 
 type Attempt = ReturnType<typeof projectExecutionAttempts>[number]
-type AuditSnapshot = Pick<WorkbenchState, 'tasks' | 'scope'>
-type AuditRead =
+type AuditSnapshot = Pick<WorkbenchState, 'tasks' | 'scope' | 'jobsdbAttempts' | 'platforms'>
+type LegacyAttempt = WorkbenchState['jobsdbAttempts'][number]
+type AttemptsData = { snapshot: AuditSnapshot; attempts: Attempt[]; legacy: LegacyAttempt[] }
+type LedgerData = ReturnType<typeof projectJobsDbLedger>
+type AuditRead<T> =
   | { status: 'loading' }
   | { status: 'error'; message: string }
-  | { status: 'ready'; snapshot: AuditSnapshot; attempts: Attempt[] }
+  | { status: 'ready'; data: T }
+
+function readSection<T>(project: () => T): AuditRead<T> {
+  try {
+    return { status: 'ready', data: project() }
+  } catch (error) {
+    return { status: 'error', message: error instanceof Error ? error.message : '执行审计读取失败，请重试。' }
+  }
+}
 
 export default function ExecutionAudit({ channel }: ExecutionAuditProps) {
   const titleId = useId()
-  const [read, setRead] = useState<AuditRead>({ status: 'loading' })
-  const [readVersion, setReadVersion] = useState(0)
+  const [read, setRead] = useState<AuditRead<AttemptsData>>({ status: 'loading' })
+  const [ledger, setLedger] = useState<AuditRead<LedgerData>>({ status: 'loading' })
   const [selectedId, setSelectedId] = useState<string>()
   const [working, setWorking] = useState('')
+
+  const load = useCallback(async (section: 'both' | 'attempts' | 'ledger', isActive: () => boolean = () => true) => {
+    const loadAttempts = section !== 'ledger'
+    const loadLedger = channel === 'JOBSDB' && section !== 'attempts'
+    if (loadAttempts) setRead({ status: 'loading' })
+    if (loadLedger) setLedger({ status: 'loading' })
+    try {
+      const snapshot = await workbenchGet<AuditSnapshot>('/state?refreshMatching=false')
+      if (!isActive()) return
+      if (loadAttempts) setRead(readSection(() => ({
+        snapshot,
+        attempts: projectExecutionAttempts(snapshot, channel),
+        legacy: channel === 'JOBSDB' ? snapshot.jobsdbAttempts.filter(attempt => typeof attempt?.id === 'string') : [],
+      })))
+      if (loadLedger) setLedger(readSection(() => projectJobsDbLedger(snapshot)))
+    } catch (error) {
+      if (!isActive()) return
+      const failure = { status: 'error', message: error instanceof Error ? error.message : '执行审计读取失败，请重试。' } as const
+      if (loadAttempts) setRead(failure)
+      if (loadLedger) setLedger(failure)
+    }
+  }, [channel])
 
   useEffect(() => {
     let active = true
     // A discarded setup (including Strict Mode's initial rehearsal) never starts a read.
-    queueMicrotask(async () => {
-      if (!active) return
-      try {
-        const snapshot = await workbenchGet<AuditSnapshot>('/state?refreshMatching=false')
-        if (!active) return
-        const attempts = projectExecutionAttempts(snapshot, channel)
-        setRead({ status: 'ready', snapshot, attempts })
-      } catch (error) {
-        if (active) setRead({
-          status: 'error',
-          message: error instanceof Error ? error.message : '执行审计读取失败，请重试。',
-        })
-      }
-    })
+    queueMicrotask(() => { if (active) void load('both', () => active) })
     return () => { active = false }
-  }, [channel, readVersion])
-
-  function reload() {
-    setRead({ status: 'loading' })
-    setReadVersion(version => version + 1)
-  }
+  }, [load])
 
   function updateTask(original: Task, next: Task) {
     if (next.id !== original.id || next.attemptId !== original.attemptId || next.channel !== channel) return
     setRead(current => {
       if (current.status !== 'ready') return current
       const snapshot = {
-        ...current.snapshot, tasks: current.snapshot.tasks.map(task => task === original ? next : task),
+        ...current.data.snapshot, tasks: current.data.snapshot.tasks.map(task => task === original ? next : task),
       }
-      return { status: 'ready', snapshot, attempts: projectExecutionAttempts(snapshot, channel) }
+      return { status: 'ready', data: { ...current.data, snapshot, attempts: projectExecutionAttempts(snapshot, channel) } }
     })
   }
 
-  const selected = read.status === 'ready' ? read.attempts.find(({ task }) => task.id === selectedId) : undefined
-  return <section aria-labelledby={titleId}>
+  const selected = read.status === 'ready' ? read.data.attempts.find(({ task }) => task.id === selectedId) : undefined
+  return <>
+  <section aria-labelledby={titleId}>
     <Card>
       <CardHeader className="flex-row items-center justify-between gap-3 space-y-0">
         <h2 id={titleId} className="text-lg font-semibold">执行尝试</h2>
-        {read.status !== 'loading' && <Button type="button" size="sm" variant="outline" onClick={reload} disabled={!!working}>
+        {read.status !== 'loading' && <Button type="button" size="sm" variant="outline" onClick={() => void load('attempts')} disabled={!!working}>
           {read.status === 'error' ? '重试' : '刷新'}
         </Button>}
       </CardHeader>
       <CardContent>
         {read.status === 'loading' && <p role="status" className="text-sm text-muted-foreground">正在读取执行尝试…</p>}
         {read.status === 'error' && <p role="alert" className="text-sm text-destructive">{read.message}</p>}
-        {read.status === 'ready' && (read.attempts.length === 0
-          ? <p className="text-sm text-muted-foreground">{reviewChannelLabel(channel)} 暂无执行尝试。</p>
-          : <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+        {read.status === 'ready' && <>
+          {read.data.attempts.length === 0 && read.data.legacy.length === 0 &&
+            <p className="text-sm text-muted-foreground">{reviewChannelLabel(channel)} 暂无执行尝试。</p>}
+          {read.data.attempts.length > 0 && <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
               <ul aria-label="执行尝试列表" className="max-h-[36rem] space-y-2 overflow-y-auto">
-                {read.attempts.map(({ task, stateLabel }) => <li key={task.id}>
+                {read.data.attempts.map(({ task, stateLabel }) => <li key={task.id}>
                   <button type="button" aria-pressed={task.id === selectedId} disabled={!!working}
                     onClick={() => setSelectedId(task.id)}
                     className="w-full rounded-lg border p-3 text-left text-sm hover:bg-muted/60 aria-pressed:border-primary aria-pressed:bg-muted">
@@ -97,7 +115,49 @@ export default function ExecutionAudit({ channel }: ExecutionAuditProps) {
                 {channel === 'BOSS' && <ExecutionAttemptActions task={selected.task} working={working} setWorking={setWorking}
                   onUpdate={next => updateTask(selected.task, next)} />}
               </section> : <p className="text-sm text-muted-foreground">选择一条尝试查看执行记录。</p>}
-            </div>)}
+            </div>}
+          {read.data.legacy.length > 0 && <div className={read.data.attempts.length ? 'mt-5 border-t pt-4' : ''}>
+            <h3 className="font-medium">旧工作台执行记录</h3>
+            <ul className="mt-2 max-h-72 space-y-2 overflow-y-auto">
+              {read.data.legacy.map(attempt => <li key={attempt.id} className="rounded-md border p-3 text-sm">
+                <p>{attempt.status === 'UNKNOWN' ? '结果待核实' : attempt.status === 'SUBMITTED' ? '已记录提交' : attempt.status} · {attempt.at}</p>
+                <p className="break-all text-muted-foreground">记录 {attempt.id} · Attempt {attempt.attemptId || '未绑定'}{attempt.jobId && ` · 岗位 ID ${attempt.jobId}`}</p>
+                {attempt.reason && <p>{attempt.reason}</p>}
+                {attempt.receipt && <Receipt label="申请受理" receipt={attempt.receipt} recorded />}
+              </li>)}
+            </ul>
+          </div>}
+        </>}
+      </CardContent>
+    </Card>
+  </section>
+  {channel === 'JOBSDB' && <JobsDbLedger read={ledger} reload={() => void load('ledger')} />}
+  </>
+}
+
+function JobsDbLedger({ read, reload }: { read: AuditRead<LedgerData>; reload: () => void }) {
+  const titleId = useId()
+  return <section aria-labelledby={titleId}>
+    <Card>
+      <CardHeader className="flex-row items-center justify-between gap-3 space-y-0">
+        <h2 id={titleId} className="text-lg font-semibold">原始账本</h2>
+        {read.status !== 'loading' && <Button type="button" size="sm" variant="outline" onClick={reload}>
+          {read.status === 'error' ? '重试' : '刷新'}
+        </Button>}
+      </CardHeader>
+      <CardContent>
+        {read.status === 'loading' && <p role="status" className="text-sm text-muted-foreground">正在读取原始账本…</p>}
+        {read.status === 'error' && <p role="alert" className="text-sm text-destructive">{read.message}</p>}
+        {read.status === 'ready' && (read.data.length === 0
+          ? <p className="text-sm text-muted-foreground">JobsDB 暂无原始账本记录。</p>
+          : <ul aria-label="最近 100 条原始账本记录" className="max-h-[36rem] space-y-2 overflow-y-auto">
+            {read.data.map(({ row, linkedAttemptId }) => <li key={row.id} className="rounded-md border p-3 text-sm">
+              <p className="font-medium">岗位 {row.id} · {row.status}{row.status === 'UNKNOWN' && '（结果待核实）'}</p>
+              <p className="text-muted-foreground">{row.updated_at} · {row.provenance}</p>
+              {row.provenanceNote && <p className="text-muted-foreground">{row.provenanceNote}</p>}
+              <p className="break-all">{linkedAttemptId ? `关联执行尝试 ${linkedAttemptId}` : typeof row.attemptId === 'string' && row.attemptId.trim() ? `Attempt ${row.attemptId} · 未关联` : '无 attemptId · 未关联'}</p>
+            </li>)}
+          </ul>)}
       </CardContent>
     </Card>
   </section>
@@ -105,12 +165,14 @@ export default function ExecutionAudit({ channel }: ExecutionAuditProps) {
 
 function AttemptEvidence({ attempt }: { attempt: Attempt }) {
   const { task, stateLabel, claims, claimError, events, eventError, receipts } = attempt
+  const jobsDb = task.channel === 'JOBSDB'
+  const jobId = jobsDb ? task.jobId : task.platformJobId
   return <>
     <div>
       <h3 className="text-lg font-semibold">{task.title}</h3>
       <p className="text-sm text-muted-foreground">{task.company} · <strong>{stateLabel}</strong></p>
       <p className="break-all text-xs text-muted-foreground">
-        Task {task.id} · Attempt {task.attemptId || '未绑定'}{task.platformJobId && ` · 岗位 ID ${task.platformJobId}`}
+        Task {task.id} · Attempt {task.attemptId || '未绑定'}{jobId && ` · 岗位 ID ${jobId}`}
       </p>
       {task.updatedAt && <p className="text-xs text-muted-foreground">更新 {task.updatedAt}</p>}
     </div>
@@ -131,11 +193,11 @@ function AttemptEvidence({ attempt }: { attempt: Attempt }) {
         </li>)}
       </ul>
     </div>
-    <div>
+    {jobsDb ? <JobsDbAttemptReceipts task={task} stateLabel={stateLabel} /> : <div>
       <h4 className="font-medium">回执</h4>
       <Receipt label="联系" receipt={receipts.contact} recorded={!!task.contactReceipt} />
       <Receipt label="简历送达" receipt={receipts.cv} recorded={!!task.cvReceipt} />
-    </div>
+    </div>}
     <div>
       <h4 className="font-medium">{task.attemptId ? '执行事件' : '任务事件（旧记录）'}</h4>
       {eventError && <p role="alert" className="text-sm text-destructive">{eventError}</p>}
@@ -153,6 +215,22 @@ function AttemptEvidence({ attempt }: { attempt: Attempt }) {
           </ol>}
     </div>
   </>
+}
+
+function JobsDbAttemptReceipts({ task, stateLabel }: { task: Task; stateLabel: string }) {
+  const { acceptance, cv, placeholder } = projectJobsDbDelivery(task)
+  const cvLabel = { 'confirmed with evidence': '有凭据，已核实送达', 'not attempted': '未尝试', unknown: '待核实' }[cv]
+  const placeholderLabel = { claimed: '已取得', duplicate: '已有占位', blocked: '未取得' }
+  return <div>
+    <h4 className="font-medium">回执与原生占位</h4>
+    <dl className="mt-2 grid gap-x-3 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
+      <dt>申请受理</dt><dd>{acceptance === 'SUBMITTED' ? '已记录提交' : acceptance === 'UNKNOWN' ? stateLabel : '无已记录提交'}</dd>
+      <dt>CV 实收</dt><dd>{cvLabel}</dd>
+      <dt>原生占位</dt><dd>{placeholder ? placeholderLabel[placeholder] : '未记录'}</dd>
+      <dt>消息</dt><dd>不适用</dd>
+    </dl>
+    {acceptance === 'SUBMITTED' && <Receipt label="申请受理" recorded={!!task.receipt} receipt={task.receipt} />}
+  </div>
 }
 
 function Receipt({ label, receipt, recorded }: { label: string; receipt?: Record<string, unknown>; recorded: boolean }) {

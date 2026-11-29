@@ -60,6 +60,11 @@ export interface DeliveryOutcome {
 
 export type JobsDbOutcome = DeliveryOutcome
 
+interface JobsDbReceipt extends Record<string, unknown> {
+  application?: { jobId?: string; attemptId?: string; applicationId?: string }
+  receivedAttachment?: { jobId?: string; attemptId?: string; applicationId?: string; sha256?: string; receiptId?: string }
+}
+
 export interface BossMessageApproval {
   approvalId: string
   version: number
@@ -119,6 +124,7 @@ export interface Task {
   initialMessage?: string
   contactVerified?: boolean
   platformJobId?: string
+  jobId?: string
   attemptId?: string
   claimedAttemptId?: string
   outboundClaim?: string
@@ -134,6 +140,7 @@ export interface Task {
   }
   contactReceipt?: Record<string, unknown>
   cvReceipt?: Record<string, unknown>
+  receipt?: JobsDbReceipt
   note: string
   projectPath?: string
   projectPlan?: string
@@ -311,7 +318,7 @@ export interface WorkbenchState {
   scope: ScopeWorkspace
   candidates: CandidateWorkspace
   preparations: { packages: PreparationPackage[] }
-  jobsdbAttempts: Array<{ id: string; candidateId: string; preparationId: string; authorizationId: string; jobId: string; url: string; status: string; reason?: string; resumeSha256: string; answersSha256: string; profileHash: string; contactHash: string; receipt?: { url?: string; textSha256?: string }; at: string }>
+  jobsdbAttempts: Array<{ id: string; attemptId?: string; candidateId: string; preparationId: string; authorizationId: string; jobId: string; url: string; status: string; reason?: string; resumeSha256: string; answersSha256: string; profileHash: string; contactHash: string; receipt?: { url?: string; textSha256?: string }; at: string }>
   workflow: { cycles: WorkflowCycle[] }
   projects: { projects: GapProject[] }
   runtime: { verifierConfigured: boolean; projectConfigured: boolean; agentConfigured: boolean; offerTodayConfigured: boolean; busy: boolean; bossReadConfigured: boolean; bossOutboundSupported: boolean; bossCapabilityReason: string; jobsDbConfigured: boolean; jobsDbProductionVerified: boolean; jobsDbOutboundSupported: boolean; jobsDbCapabilityReason: string; jobsDbSingleJobSupported: boolean; jobsDbSingleJobReason: string; connections?: Record<'boss' | 'jobsDb', { status: string; reason: string }> }

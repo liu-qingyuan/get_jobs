@@ -85,8 +85,8 @@ export function projectExecutionAttempts(
     ) : []
     const eventError = !Array.isArray(task.events) ? '事件记录不可用。'
       : events.length !== task.events.length ? '部分事件记录不可用。' : ''
-    const stages = [
-      { action: channel === 'JOBSDB' ? 'APPLY' : 'CONTACT', id: task.outboundClaim },
+    const stages = channel === 'JOBSDB' ? [{ action: 'APPLY', id: task.outboundClaim }] : [
+      { action: 'CONTACT', id: task.outboundClaim },
       { action: 'SEND_CV', id: task.cvClaim },
     ]
     const claims = stages.map(({ action, id }) => {

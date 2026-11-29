@@ -26,3 +26,9 @@ export const OFFERTODAY_WORKSPACE = {
   channel: 'OFFERTODAY',
   sections: ['config', 'analysis', 'review', 'audit'],
 } as const satisfies PlatformDescriptor
+
+export const JOBSDB_WORKSPACE = {
+  href: '/jobsdb',
+  channel: 'JOBSDB',
+  sections: ['config', 'analysis', 'review', 'audit'],
+} as const satisfies PlatformDescriptor

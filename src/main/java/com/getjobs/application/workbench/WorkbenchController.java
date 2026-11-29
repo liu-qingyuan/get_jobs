@@ -66,6 +66,9 @@ public class WorkbenchController {
     @PostMapping("/import/preview") public ObjectNode preview() { return service.importPreview(); }
     @PostMapping("/offertoday/connect") public ObjectNode connectOfferToday() { return runner.connectOfferToday(); }
     @PostMapping("/offertoday/discover") public ObjectNode discoverOfferToday() { return runner.discoverOfferToday(); }
+    @GetMapping("/jobsdb/login") public ObjectNode jobsDbLoginStatus() { return runner.jobsDbLoginStatus(); }
+    @PostMapping("/jobsdb/login") @ResponseStatus(HttpStatus.ACCEPTED)
+    public ObjectNode jobsDbLogin() { return runner.startJobsDbLogin(); }
     @PostMapping("/jobsdb/apply") public ObjectNode applyJobsDbSingle(@RequestBody ObjectNode input) { return runner.applyJobsDbSingle(input); }
     @PostMapping(value="/resumes", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     public ObjectNode resume(@RequestParam Map<String,String> fields, @RequestParam(required=false) MultipartFile file) throws Exception {

@@ -696,6 +696,42 @@ def login(page):
     print('SESSION_SAVED: browser profile retained; account login must be confirmed on the site.')
     return 0
 
+
+def visible_login(data, seconds, status_file):
+    from workbench_read import interactive_guard, user_action_required
+
+    def report(status):
+        temporary = status_file.with_suffix('.tmp')
+        temporary.write_text(status, encoding='utf-8')
+        temporary.replace(status_file)
+
+    def observe(page):
+        page.bring_to_front()
+        report('WAITING_FOR_USER')
+        until = time.monotonic() + seconds
+        while not page.is_closed() and time.monotonic() < until:
+            if on_site(page.url) and not user_action_required(page) and browser._visible_account(page):
+                return 'CONNECTED'
+            try:
+                page.wait_for_timeout(500)
+            except Exception:
+                if not page.is_closed():
+                    raise
+        return 'UNVERIFIED'
+
+    try:
+        with profile_lock(data):
+            report('OPENING')
+            (data / 'scrapling-profile').mkdir(mode=0o700, exist_ok=True)
+            with Browser(data, read_only=True, allow_existing_worker=True, screenshots=False) as browser:
+                result = browser.run_interactive(SITE + '/', observe, setup=interactive_guard)
+            report(result)
+        return 0
+    except ProfileBusy:
+        report('PROFILE_IN_USE')
+        return 3
+
+
 def application(page, browser, store, url, command, data):
     flow = Flow(page, url, browser.solve)
     state = flow.open()
@@ -1016,7 +1052,11 @@ def execute_single(task_file, data):
 def main(argv=None, *, supervise_resume_process=False):
     parser = argparse.ArgumentParser(description='JobsDB HK — isolated Scrapling + Chrome CLI; no Boss runtime')
     subs = parser.add_subparsers(dest='command', required=True)
-    for name in ('login','help'): subs.add_parser(name)
+    subs.add_parser('help')
+    sign_in = subs.add_parser('login')
+    sign_in.add_argument('--data-dir', type=Path, default=DATA)
+    sign_in.add_argument('--visible-seconds', type=int, choices=range(1, 121), metavar='1..120')
+    sign_in.add_argument('--status-file', type=Path)
     history = subs.add_parser('history')
     history.add_argument('--json', action='store_true')
     history.add_argument('--data-dir', type=Path, default=DATA)
@@ -1037,6 +1077,13 @@ def main(argv=None, *, supervise_resume_process=False):
     resume_read.add_argument('task_file')
     resume_read.add_argument('--data-dir', required=True, type=Path)
     args = parser.parse_args(argv or ['help'])
+    if args.command == 'login':
+        if args.visible_seconds is not None and args.status_file is not None:
+            return visible_login(args.data_dir, args.visible_seconds, args.status_file)
+        if args.visible_seconds is not None or args.status_file is not None:
+            parser.error('Bounded visible login requires both --visible-seconds and --status-file')
+        with profile_lock(args.data_dir), Browser(args.data_dir) as browser:
+            return browser.run(SITE + '/', login)
     if args.command == 'history' and args.json:
         print(json.dumps(history_json(args.data_dir, args.job_id), ensure_ascii=False))
         return 0
@@ -1067,7 +1114,6 @@ def main(argv=None, *, supervise_resume_process=False):
                 from batch import run
                 report = run(config, browser, store, DATA)
                 return 0 if report['status'] == 'FINISHED' else 2
-            if args.command == 'login': return browser.run(SITE+'/', login)
             if args.command == 'search':
                 search(browser, store, args.keywords, args.pages, DATA); return 0
             return browser.run(SITE+'/job/'+id, lambda page: application(page,browser,store,args.url,args.command,DATA))

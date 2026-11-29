@@ -39,6 +39,9 @@ public final class WorkbenchRunner implements AutoCloseable {
     private final AtomicBoolean busy = new AtomicBoolean();
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> { var t = new Thread(r, "workbench-agent"); t.setDaemon(true); return t; });
     private volatile Process process;
+    private enum JobsDbLogin { IDLE, OPENING, WAITING_FOR_USER, CONNECTED, UNVERIFIED, FAILED, PROFILE_IN_USE }
+    private volatile JobsDbLogin lastJobsDbLogin = JobsDbLogin.IDLE;
+    private volatile Path jobsDbLoginSignal;
     private FileChannel lockChannel;
     private FileLock lock;
     private volatile boolean closed;
@@ -508,6 +511,103 @@ public final class WorkbenchRunner implements AutoCloseable {
                 }
             }
         }
+    }
+
+    public ObjectNode jobsDbLoginStatus() {
+        Path signal = jobsDbLoginSignal;
+        var status = signal == null ? lastJobsDbLogin : readJobsDbLoginSignal(signal) == JobsDbLogin.WAITING_FOR_USER
+                ? JobsDbLogin.WAITING_FOR_USER : JobsDbLogin.OPENING;
+        var profile = WorkbenchConnections.jobsDb(service.jobsDbDirectory().resolve("scrapling-profile"));
+        return service.json.createObjectNode().put("cliConfigured", !jobsDbCommand.isEmpty())
+                .put("profileStatus", profile.name()).put("profileReason", profile.reason)
+                .put("loginStatus", status.name()).put("windowSeconds", jobsDbLoginSeconds());
+    }
+
+    private long jobsDbLoginSeconds() { return Math.min(120, timeoutSeconds); }
+
+    public synchronized ObjectNode startJobsDbLogin() {
+        if (closed || jobsDbCommand.isEmpty()) throw new WorkbenchException(409, "JobsDB CLI 未配置或执行器已关闭");
+        if (!busy.compareAndSet(false, true)) {
+            if (jobsDbLoginSignal != null) throw jobsDbProfileInUse();
+            throw new WorkbenchException(409, "工作台运行槽正在使用，请稍后打开 JobsDB 登录");
+        }
+        Path signal = null;
+        boolean handedOff = false;
+        lastJobsDbLogin = JobsDbLogin.OPENING;
+        try {
+            Path runs = Files.createDirectories(service.store.root.resolve("runs"));
+            signal = Files.createTempFile(runs, "jobsdb-login-", ".status");
+            jobsDbLoginSignal = signal;
+            var args = new ArrayList<>(jobsDbCommand);
+            args.addAll(List.of("login", "--data-dir", service.jobsDbDirectory().toString(), "--visible-seconds",
+                    Long.toString(jobsDbLoginSeconds()), "--status-file", signal.toString()));
+            Process child = spawn(new ProcessBuilder(args).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD));
+            child.getOutputStream().close(); // The bounded mode observes the browser and never reads confirmation from stdin.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.min(timeoutSeconds, jobsDbLoginSeconds() + 35));
+            long handoff = Math.min(deadline, System.nanoTime() + TimeUnit.SECONDS.toNanos(4));
+            JobsDbLogin status = readJobsDbLoginSignal(signal);
+            while (status == JobsDbLogin.IDLE && child.isAlive() && System.nanoTime() < handoff) {
+                Thread.sleep(20);
+                status = readJobsDbLoginSignal(signal);
+            }
+            if (status == JobsDbLogin.PROFILE_IN_USE) {
+                lastJobsDbLogin = status;
+                child.waitFor(1, TimeUnit.SECONDS);
+                throw jobsDbProfileInUse();
+            }
+            if (status == JobsDbLogin.IDLE) throw new WorkbenchException(409, "JobsDB 登录 CLI 未能启动，请检查本机运行环境");
+            Path result = signal;
+            executor.submit(() -> finishJobsDbLogin(child, result, deadline));
+            handedOff = true;
+            return jobsDbLoginStatus();
+        } catch (WorkbenchException e) {
+            throw e;
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new WorkbenchException(409, "无法启动 JobsDB 可见登录，请检查本机 CLI");
+        } finally {
+            if (!handedOff) endJobsDbLogin(signal, lastJobsDbLogin == JobsDbLogin.PROFILE_IN_USE ? lastJobsDbLogin : JobsDbLogin.FAILED);
+        }
+    }
+
+    private void finishJobsDbLogin(Process child, Path signal, long deadline) {
+        JobsDbLogin result = JobsDbLogin.FAILED;
+        try {
+            boolean finished = child.waitFor(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+            var status = readJobsDbLoginSignal(signal);
+            if (finished && child.exitValue() == 0 && (status == JobsDbLogin.CONNECTED || status == JobsDbLogin.UNVERIFIED)) result = status;
+            else if (!finished && status == JobsDbLogin.WAITING_FOR_USER) result = JobsDbLogin.UNVERIFIED;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            endJobsDbLogin(signal, result);
+        }
+    }
+
+    private void endJobsDbLogin(Path signal, JobsDbLogin result) {
+        lastJobsDbLogin = JobsDbLogin.FAILED;
+        try {
+            releaseProcess();
+            lastJobsDbLogin = result;
+            if (signal != null) Files.deleteIfExists(signal);
+        } catch (java.io.IOException ignored) { /* A stale status file is never reused. */ }
+        finally {
+            jobsDbLoginSignal = null;
+            busy.set(false);
+        }
+    }
+
+    private JobsDbLogin readJobsDbLoginSignal(Path signal) {
+        try {
+            if (Files.size(signal) <= 32) return JobsDbLogin.valueOf(Files.readString(signal).strip());
+        } catch (java.io.IOException | IllegalArgumentException ignored) { /* Empty until the CLI acquires its profile lock. */ }
+        return JobsDbLogin.IDLE;
+    }
+
+    private WorkbenchException jobsDbProfileInUse() {
+        return new WorkbenchException(409, "JobsDB profile 正在使用。请等待占用者退出后重试。",
+                service.json.createObjectNode().put("reason", "PROFILE_IN_USE"));
     }
 
     public synchronized ObjectNode discoverOfferToday() {
