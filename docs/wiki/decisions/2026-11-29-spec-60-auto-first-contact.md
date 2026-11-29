@@ -39,6 +39,7 @@
 - 双轴 review：Standards 与 Spec 均 `accepted`，无 Critical/High 遗留；Standards 的两个阻塞项（CONTEXT 未同步、autoApply 任务仍显示会 409 的人工核准）已由 `54c3b54` 修复。
 - 已知未关闭（Medium）：`autoApply` 任务在审批后若 JD/简历/材料变化，恢复会停在 `NEEDS_INPUT`；当前可改回原材料或修正 `sayHi` 后恢复，但没有“材料变化后重新自动核准”的路径。是否开 follow-up 待用户决定。
 - 未执行真实 Boss E2E；`execution-audit.browser.mjs` 仅做语法检查（本机 front 未安装 `playwright`），未新增依赖。
+- 2026-11-29 用户决定：Spec #60 保持 open，等真实 Boss 首联人工验收后再关闭；M1 记录为已知 Medium，不单独开票。
 
 ## 下一步
 
