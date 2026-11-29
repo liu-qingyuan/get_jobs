@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { projectBossCycleSkips, projectExecutionAttempts } from '../lib/execution-audit.ts'
+import { canReviewBossMessage } from '../lib/workbench-task-actions.ts'
 
 const task = {
   id: 'boss-task', attemptId: 'boss-attempt', channel: 'BOSS', kind: 'APPLICATION',
@@ -137,4 +138,11 @@ test('isolates a malformed event and retains valid events, claims and receipts',
   assert.deepEqual(attempt.events, task.events)
   assert.equal(attempt.claims[0].authorization, grant)
   assert.equal(attempt.receipts.contact, contact)
+})
+
+test('auto first-contact tasks cannot be approved from the audit UI', () => {
+  const base = { channel: 'BOSS', kind: 'APPLICATION', attemptId: 'attempt-1', state: 'NEEDS_INPUT' }
+  assert.equal(canReviewBossMessage({ ...base, autoApply: true }), false)
+  assert.equal(canReviewBossMessage(base), true)
+  assert.equal(canReviewBossMessage({ ...base, autoApply: true, state: 'UNKNOWN' }), false)
 })

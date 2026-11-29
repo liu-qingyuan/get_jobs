@@ -58,6 +58,8 @@ final class WorkbenchBossMessage {
             var task = store.get(c, "task", id);
             WorkbenchService.require(APPROVABLE_STATES.contains(task.path("state").asText()),
                     "任务已开始或已经结束，不能再生成草稿；UNKNOWN/SUBMITTED 不允许重投");
+            WorkbenchService.require(!task.path("autoApply").asBoolean(),
+                    "Boss 自动首联使用配置 sayHi，不能生成逐岗草稿");
             return material(task);
         });
         if (drafter == null)

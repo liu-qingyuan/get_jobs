@@ -107,6 +107,7 @@ export interface BossMessageDraft {
 
 export interface Task {
   deliveryOutcome?: DeliveryOutcome
+  autoApply?: boolean
   bossMessageApproval?: BossMessageApproval
   bossMessageApprovals?: BossMessageApproval[]
   bossMessageApprovalValid?: boolean

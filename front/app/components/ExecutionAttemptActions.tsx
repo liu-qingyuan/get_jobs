@@ -95,6 +95,7 @@ export default function ExecutionAttemptActions({ task, working, setWorking, onU
   return <>
     {(canReview || approval) && <section className="space-y-2 border-t pt-4" aria-label="Boss 单岗招呼语">
       <h4 className="font-medium">Boss 单岗招呼语</h4>
+      {task.autoApply && <p className="text-sm text-muted-foreground">自动首联使用 Boss 配置的 sayHi，不能逐岗改写；修正平台配置后恢复同一轮。</p>}
       {boundApproval && <p className="break-all text-xs text-muted-foreground">
         {task.bossMessageApprovalValid === true && !dirty ? `已核准 v${boundApproval.version}` : `历史核准 v${boundApproval.version}`}
         {' · 正文 SHA256 '}{boundApproval.messageSha256} · 材料 {boundApproval.materialVersion} · JD {boundApproval.jdSha256}

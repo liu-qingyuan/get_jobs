@@ -654,14 +654,16 @@ function WorkbenchPage() {
                     </span>
                   </div>
                   <p className={`${small} mt-2`}>草稿仅使用此岗位 JD、已核准事实、核准简历正文和参考语；不使用全局 introduce、未确认候选、跨地区/平台材料或未选简历。生成与预览均不点击、不发送；发送阶段不调用模型。</p>
-                  <label className={`${small} mt-3 block`} htmlFor="boss-message-body">完整正文（按 UTF-8 字节逐字核准，保留标点、连续空格与换行）</label>
-                  <textarea id="boss-message-body" className={`${control} mt-1 min-h-36`} value={bossMessage}
-                    onChange={event => { setBossMessage(event.target.value); setBossDraft(null) }}
-                    placeholder="点击「生成草稿」，或直接填写你将要发送的完整正文" />
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <Button type="button" size="sm" disabled={!!working || !selected.snapshot || !selected.attemptId} onClick={() => void generateBossDraft(selected)}>{working === '生成 Boss 招呼语草稿' ? '生成中…' : '生成草稿'}</Button>
-                    <Button type="button" size="sm" variant="outline" disabled={!!working || !bossMessage.trim() || !canReviewBossMessage(selected)} onClick={() => approveBossMessage(selected)}>显式核准当前完整正文</Button>
-                  </div>
+                  {selected.autoApply ? <p className={`${small} mt-3 rounded-lg bg-slate-100 p-2 dark:bg-slate-800`}>自动首联使用 Boss 配置的 sayHi，不能逐岗改写或人工覆盖；请修正平台配置后恢复同一轮。</p> : <>
+                    <label className={`${small} mt-3 block`} htmlFor="boss-message-body">完整正文（按 UTF-8 字节逐字核准，保留标点、连续空格与换行）</label>
+                    <textarea id="boss-message-body" className={`${control} mt-1 min-h-36`} value={bossMessage}
+                      onChange={event => { setBossMessage(event.target.value); setBossDraft(null) }}
+                      placeholder="点击「生成草稿」，或直接填写你将要发送的完整正文" />
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button type="button" size="sm" disabled={!!working || !selected.snapshot || !selected.attemptId} onClick={() => void generateBossDraft(selected)}>{working === '生成 Boss 招呼语草稿' ? '生成中…' : '生成草稿'}</Button>
+                      <Button type="button" size="sm" variant="outline" disabled={!!working || !bossMessage.trim() || !canReviewBossMessage(selected)} onClick={() => approveBossMessage(selected)}>显式核准当前完整正文</Button>
+                    </div>
+                  </>}
                   {!selected.snapshot && <p className={`${small} mt-2`}>尚无可核准材料快照；请先按原流程批准岗位与材料（此 Boss 任务还不能从工作台启动）。</p>}
                   {bossMessageDirty && <p className="mt-2 rounded-lg bg-amber-100 p-2 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">正文已被本地编辑，已核准版本失效；请重新显式核准后再启动。</p>}
                   {bossApproval && <p className={`${small} mt-2 break-all`}>已核准 v{bossApproval.version} · 正文 SHA256 {bossApproval.messageSha256} · 材料 {bossApproval.materialVersion} · JD {bossApproval.jdSha256} · 简历 {bossApproval.resumeSha256} · 事实 {bossApproval.factsSha256} · 核准时间 {date(bossApproval.approvedAt)}</p>}

@@ -30,7 +30,7 @@ export function reportConfirmation(type: EventType) {
 }
 
 export function canReviewBossMessage(task: Task) {
-  return task.channel === 'BOSS' && task.kind === 'APPLICATION' && !!task.attemptId &&
+  return task.channel === 'BOSS' && task.kind === 'APPLICATION' && task.autoApply !== true && !!task.attemptId &&
     ['PENDING', 'APPROVED', 'NEEDS_INPUT', 'FAILED'].includes(task.state)
 }
 

@@ -241,6 +241,8 @@ final class WorkbenchWorkflow {
         entry.put("decision", decision).set("decisionReasons", reasons);
         entry.remove("suggestions");
         if (decision.equals("AUTO_CONTACT")) return true;
+        // REVIEW/SKIP must not keep an execution slice from an earlier attempt in this cycle.
+        entry.remove("taskId"); entry.remove("packageId"); entry.remove("execution");
         entry.put("status", decision).put("reason", reasons.path(0).asText());
         if (decision.equals("REVIEW")) {
             var suggestions = entry.putArray("suggestions");
