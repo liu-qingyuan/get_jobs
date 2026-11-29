@@ -510,7 +510,7 @@ class WorkbenchCycleContractHttpTest {
                 assertTrue(state.path("tasks").isEmpty(), state::toPrettyString);
                 assertEquals("EXCEPTION", state.at("/workflow/cycles/0/status").asText());
                 assertTrue(state.at("/workflow/cycles/0/entries/0/reason").asText()
-                        .contains("Boss 外发能力待核实"));
+                        .contains("Boss 文本 CONTACT 仅在 workbench 单岗已配置"), state::toPrettyString);
                 assertEquals(0, state.at("/scope/usage/outbound").asInt());
                 assertFalse(Files.exists(root.resolve("effects")));
             }
