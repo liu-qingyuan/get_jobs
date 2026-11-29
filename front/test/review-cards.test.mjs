@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict'
 import {
   REVIEW_CHANNEL_LABELS,
+  REVIEW_DECISION_LABELS,
   REVIEW_FILTERS,
   REVIEW_REQUIREMENT_LABELS,
   REVIEW_STATUS_LABELS,
@@ -18,6 +19,7 @@ import {
   filterReviewCards,
   matchesReviewFilter,
   reviewChannelLabel,
+  reviewDecisionLabel,
   reviewRequirementLabel,
   reviewStatusLabel,
   reviewVerdictLabel,
@@ -136,6 +138,22 @@ check('渠道与状态同时生效，且 51JOB 兼容别名归一到 JOB51', () 
   assert.equal(canonicalReviewChannel(''), '')
   assert.equal(canonicalReviewChannel(null), '')
   assert.deepEqual(filterReviewCards(cards, { channel: 'JOBSDB' }), [])
+})
+
+check('Boss 决策使用固定中文标签，且不改变既有筛选与顺序', () => {
+  const cards = [
+    card({ candidateId: 'auto', channel: 'BOSS', decision: 'AUTO_CONTACT', decisionReasons: ['当前 MATCH 且无缺口'] }),
+    card({ candidateId: 'review', channel: 'BOSS', status: 'EXPERIENCE_GAP', verdict: 'MISMATCH', decision: 'REVIEW', decisionReasons: ['存在真实经验缺口'] }),
+    card({ candidateId: 'skip', channel: 'BOSS', status: 'INELIGIBLE', verdict: 'UNDETERMINED', decision: 'SKIP', decisionReasons: ['岗位命中排除项'] }),
+  ]
+  assert.equal(reviewDecisionLabel(cards[0]), '自动首联')
+  assert.equal(reviewDecisionLabel(cards[1]), '需要审核')
+  assert.equal(reviewDecisionLabel(cards[2]), '已跳过')
+  assert.equal(reviewDecisionLabel(card()), '', '非 Boss 卡片没有 decision 时不显示决策')
+  assert.deepEqual(REVIEW_DECISION_LABELS, { AUTO_CONTACT: '自动首联', REVIEW: '需要审核', SKIP: '已跳过' })
+  assert.deepEqual(filterReviewCards(cards, { channel: 'BOSS' }).map(item => item.candidateId), ['auto', 'review', 'skip'])
+  assert.deepEqual(filterReviewCards(cards, { filter: 'STRENGTHEN' }).map(item => item.candidateId), ['review'])
+  assert.deepEqual(filterReviewCards(cards, { filter: 'INELIGIBLE' }).map(item => item.candidateId), ['skip'])
 })
 
 check('筛选掉当前选中项后，选中收敛到首个可见卡，不残留其他岗位详情', () => {

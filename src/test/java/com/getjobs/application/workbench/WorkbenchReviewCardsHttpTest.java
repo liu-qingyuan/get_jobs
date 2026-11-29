@@ -79,6 +79,124 @@ class WorkbenchReviewCardsHttpTest {
         }
     }
 
+    @Test void onlyBossMatchGetsAutoContactDecision() throws Exception {
+        var service = service();
+        try (var runner = new WorkbenchRunner(service, List.of(), "http://127.0.0.1:1", 5)) {
+            var http = http(service, runner);
+            var fact = fact(service, "project", "Python project", "Built a Python search project", "COMMON");
+            scope(service, Instant.now().plusSeconds(600).toString(), List.of(fact.path("id").asText()), null);
+            discover(service, 1, "BOSS", "https://www.zhipin.com/web/geek/jobs", "MAINLAND", "zh",
+                    "Boss Auto", "https://www.zhipin.com/job_detail/boss-auto.html", JD, true);
+            discover(service, 1, "OFFICIAL", "https://careers.example.test/jobs", "HK", "en",
+                    "Official Match", "https://careers.example.test/jobs/official-match", JD, true);
+            match(service, 1, List.of("Boss Auto", "Official Match"), bundle -> {
+                var output = json.createObjectNode(); var results = output.putArray("results");
+                for (var candidate : bundle.path("candidates")) {
+                    var selected = candidate.path("facts").get(0);
+                    var finding = json.createObjectNode().put("requirementQuote", candidate.path("description").asText())
+                            .put("reason", "Confirmed project evidence");
+                    if (candidate.path("channel").asText().equals("BOSS")) finding.put("kind", "PARTIAL")
+                            .put("partialBasis", "TRANSFERABLE").put("mandatoryGap", false)
+                            .put("materialGap", false).put("requiresCvChange", false);
+                    else finding.put("kind", "SUPPORTED");
+                    finding.putArray("evidence").addObject().put("type", "FACT").put("id", selected.path("id").asText())
+                            .put("quote", selected.path("value").asText());
+                    var result = json.createObjectNode().put("candidateId", candidate.path("candidateId").asText())
+                            .put("jdSha256", candidate.path("jdSha256").asText());
+                    result.set("findings", json.createArrayNode().add(finding)); results.add(result);
+                }
+                return output;
+            });
+
+            var cards = cards(getJson(http, "/review-cards"));
+            var boss = card(cards, "Boss Auto");
+            assertEquals("AUTO_CONTACT", boss.path("decision").asText(), boss.toString());
+            assertTrue(boss.path("decisionReasons").isArray(), boss.toString());
+            assertFalse(boss.path("decisionReasons").isEmpty(), boss.toString());
+            assertFalse(card(cards, "Official Match").has("decision"), cards::toString);
+            assertFalse(card(cards, "Official Match").has("decisionReasons"), cards::toString);
+        }
+    }
+
+    @Test void bossDecisionSeparatesReviewSkipAndUnsentTasks() throws Exception {
+        var service = service();
+        try (var runner = new WorkbenchRunner(service, List.of(), "http://127.0.0.1:1", 5)) {
+            var http = http(service, runner);
+            var fact = fact(service, "project", "Python project", "Built a Python search project", "COMMON");
+            scope(service, Instant.now().plusSeconds(600).toString(), List.of(fact.path("id").asText()), null);
+            var revised = reviseScope(service, input -> input.withArray("excludeTerms").add("blacklisted"));
+            int version = revised.path("version").asInt();
+            for (String title : List.of("Needs", "Experience", "PartialGap", "Hard", "NotApplicable", "Exception", "Stale", "AutoTask", "NotAnalyzed"))
+                discover(service, version, "BOSS", "https://www.zhipin.com/web/geek/jobs", "MAINLAND", "zh",
+                        title, "https://www.zhipin.com/job_detail/" + title.toLowerCase() + ".html", JD, true);
+            discover(service, version, "BOSS", "https://www.zhipin.com/web/geek/jobs", "MAINLAND", "zh",
+                    "Excluded", "https://www.zhipin.com/job_detail/excluded.html", JD + " blacklisted", true);
+            var analyzer = (WorkbenchMatching.Analyzer) bundle -> {
+                var output = json.createObjectNode(); var results = output.putArray("results");
+                for (var candidate : bundle.path("candidates")) {
+                    String title = candidate.path("title").asText();
+                    if (title.equals("Exception")) {
+                        results.add(json.createObjectNode().put("candidateId", candidate.path("candidateId").asText())
+                                .put("exception", "synthetic analyzer failure"));
+                        continue;
+                    }
+                    var finding = json.createObjectNode().put("requirementQuote", candidate.path("description").asText());
+                    switch (title) {
+                        case "Needs" -> finding.put("kind", "NEEDS_FACTS").put("reason", "Need confirmed facts");
+                        case "Experience" -> finding.put("kind", "EXPERIENCE_GAP").put("reason", "No confirmed production experience");
+                        case "PartialGap" -> finding.put("kind", "PARTIAL").put("reason", "Mandatory part remains")
+                                .put("partialBasis", "TRANSFERABLE").put("mandatoryGap", true)
+                                .put("materialGap", false).put("requiresCvChange", false);
+                        case "Hard" -> finding.put("kind", "HARD_REQUIREMENT").put("reason", "Required credential is not met");
+                        case "NotApplicable" -> finding.put("kind", "NOT_APPLICABLE").put("reason", "Confirmed language requirement is not applicable");
+                        default -> finding.put("kind", "SUPPORTED").put("reason", "Confirmed project evidence");
+                    }
+                    if (!Set.of("Needs", "NotApplicable").contains(title)) finding.putArray("evidence").addObject()
+                            .put("type", "FACT").put("id", fact.path("id").asText()).put("quote", fact.path("value").asText());
+                    else finding.putArray("evidence");
+                    var result = json.createObjectNode().put("candidateId", candidate.path("candidateId").asText())
+                            .put("jdSha256", candidate.path("jdSha256").asText());
+                    result.set("findings", json.createArrayNode().add(finding));
+                    results.add(result);
+                }
+                return output;
+            };
+            match(service, version, List.of("Needs", "Experience", "PartialGap", "Hard", "NotApplicable", "Exception", "Stale", "AutoTask", "Excluded"), analyzer);
+            discover(service, version, "BOSS", "https://www.zhipin.com/web/geek/jobs", "MAINLAND", "zh",
+                    "Stale", "https://www.zhipin.com/job_detail/stale.html", JD + " Updated.", true);
+
+            var cards = cards(getJson(http, "/review-cards?channel=BOSS"));
+            for (String title : List.of("Needs", "Experience", "PartialGap", "Exception", "Stale", "NotAnalyzed"))
+                assertEquals("REVIEW", card(cards, title).path("decision").asText(), title + ": " + card(cards, title));
+            assertTrue(card(cards, "Experience").path("decisionReasons").toString().contains("经验缺口"));
+            assertTrue(card(cards, "PartialGap").path("decisionReasons").toString().contains("mandatory/material"));
+            for (String title : List.of("Hard", "NotApplicable", "Excluded"))
+                assertEquals("SKIP", card(cards, title).path("decision").asText(), title + ": " + card(cards, title));
+
+            String taskUrl = card(cards, "AutoTask").path("url").asText();
+            var task = json.createObjectNode().put("id", "synthetic-task").put("kind", "APPLICATION")
+                    .put("channel", "BOSS").put("url", taskUrl).put("state", "APPROVED");
+            task.putArray("events");
+            for (String unsent : List.of("APPROVED", "NEEDS_INPUT", "FAILED")) {
+                task.put("state", unsent);
+                service.store.write(c -> { service.store.save(c, "task", task); return null; });
+                assertEquals("AUTO_CONTACT", card(cards(getJson(http, "/review-cards?channel=BOSS")), "AutoTask").path("decision").asText(), unsent);
+            }
+            task.put("state", "APPROVED").put("outboundClaim", "synthetic-consumed-claim");
+            service.store.write(c -> { service.store.save(c, "task", task); return null; });
+            assertEquals("SKIP", card(cards(getJson(http, "/review-cards?channel=BOSS")), "AutoTask").path("decision").asText(),
+                    "APPROVED with an outbound claim is no longer an unsent task");
+            task.remove("outboundClaim");
+            for (String attempted : List.of("RUNNING", "UNKNOWN", "SUBMITTED", "CONTACTED")) {
+                task.put("state", attempted);
+                service.store.write(c -> { service.store.save(c, "task", task); return null; });
+                var blocked = card(cards(getJson(http, "/review-cards?channel=BOSS")), "AutoTask");
+                assertEquals("SKIP", blocked.path("decision").asText(), attempted + ": " + blocked);
+                assertTrue(blocked.path("decisionReasons").toString().contains(attempted), blocked.toString());
+            }
+        }
+    }
+
     @Test void cardsKeepFullJdPerRequirementEvidenceAndOnlyRealSuggestions() throws Exception {
         var service = service();
         try (var runner = new WorkbenchRunner(service, List.of(), "http://127.0.0.1:1", 5)) {

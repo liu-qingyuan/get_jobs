@@ -149,6 +149,11 @@ final class WorkbenchCandidates {
                 .put("nextAction", nextAction);
         card.set("requirements", requirements);
         card.set("preparation", preparation(c, candidate, analysis, preparations));
+        if (candidate.path("channel").asText().equals("BOSS")) {
+            var bossDecision = service.matching.bossDecision(c, candidate, analysis, decision);
+            card.set("decision", bossDecision.path("decision"));
+            card.set("decisionReasons", bossDecision.path("decisionReasons"));
+        }
         return card;
     }
 

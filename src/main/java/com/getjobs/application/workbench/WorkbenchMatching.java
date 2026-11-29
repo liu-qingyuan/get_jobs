@@ -264,6 +264,84 @@ final class WorkbenchMatching {
         }
         return object().put("status", "NOT_ANALYZED").put("verdict", "UNDETERMINED").put("stale", false);
     }
+
+    /** Purely derived Boss routing advice. It neither refreshes analysis nor creates execution state. */
+    ObjectNode bossDecision(Connection c, ObjectNode candidate, ObjectNode analysis, ObjectNode scopeDecision) throws Exception {
+        var result = object();
+        var reasons = result.putArray("decisionReasons");
+        if (!scopeDecision.path("allowed").asBoolean()) {
+            result.put("decision", "SKIP");
+            for (var reason : scopeDecision.path("reasons")) addReason(reasons, reason.asText());
+            if (reasons.isEmpty()) reasons.add("当前求职范围不允许此岗位");
+            return result;
+        }
+        for (var task : store.list(c, "task")) {
+            String state = task.path("state").asText();
+            boolean attempted = Set.of("RUNNING", "UNKNOWN", "SUBMITTED", "CONTACTED").contains(state)
+                    || task.has("outboundClaim") || task.has("contactReceipt");
+            if (task.path("kind").asText().equals("APPLICATION")
+                    && attempted
+                    && targetKey(task.path("url").asText()).equals(targetKey(candidate.path("url").asText()))) {
+                result.put("decision", "SKIP");
+                reasons.add("同岗已有已开始或已外发任务：" + state
+                        + (Set.of("RUNNING", "UNKNOWN", "SUBMITTED", "CONTACTED").contains(state) ? "" : "（已有外发 claim/回执）"));
+                return result;
+            }
+        }
+        if (!analysis.path("stale").asBoolean()) for (var finding : analysis.path("findings")) {
+            String kind = finding.path("kind").asText();
+            if (Set.of("HARD_REQUIREMENT", "NOT_APPLICABLE").contains(kind)) {
+                result.put("decision", "SKIP");
+                addReason(reasons, finding.path("reason").asText(kind.equals("HARD_REQUIREMENT") ? "已证实硬性要求不满足" : "已证实岗位不适用"));
+            }
+        }
+        if (result.has("decision")) return result;
+        boolean currentMatch = !analysis.path("stale").asBoolean()
+                && analysis.path("status").asText().equals("ANALYSIS_READY")
+                && analysis.path("verdict").asText().equals("MATCH")
+                && analysis.path("questions").isEmpty()
+                && analysis.path("findings").isArray()
+                && !analysis.path("findings").isEmpty();
+        if (currentMatch) for (var finding : analysis.path("findings")) {
+            String kind = finding.path("kind").asText();
+            if (Set.of("EXPERIENCE_GAP", "HARD_REQUIREMENT", "NOT_APPLICABLE", "NEEDS_FACTS").contains(kind)) currentMatch = false;
+            if (kind.equals("PARTIAL") && (!finding.path("mandatoryGap").isBoolean()
+                    || !finding.path("materialGap").isBoolean()
+                    || !finding.path("requiresCvChange").isBoolean()
+                    || finding.path("mandatoryGap").asBoolean()
+                    || finding.path("materialGap").asBoolean()
+                    || finding.path("requiresCvChange").asBoolean())) currentMatch = false;
+        }
+        if (currentMatch) {
+            result.put("decision", "AUTO_CONTACT");
+            reasons.add("当前分析为 MATCH，且无待核实问题或简历缺口");
+        } else {
+            result.put("decision", "REVIEW");
+            if (analysis.path("stale").asBoolean()) reasons.add("匹配输入已变化，须重新分析");
+            else if (analysis.path("status").asText().equals("NOT_ANALYZED")) reasons.add("岗位尚未分析");
+            else if (analysis.path("status").asText().equals("ANALYSIS_EXCEPTION")) reasons.add("岗位分析异常，须人工核对");
+            else if (analysis.path("status").asText().equals("NEEDS_FACTS")) reasons.add("仍有待核实事实");
+            else if (analysis.path("status").asText().equals("EXPERIENCE_GAP")) reasons.add("存在真实经验缺口");
+            if (!analysis.path("stale").asBoolean()) for (var finding : analysis.path("findings")) {
+                String kind = finding.path("kind").asText();
+                if (kind.equals("NEEDS_FACTS")) addReason(reasons, "仍有待核实事实：" + finding.path("reason").asText());
+                else if (kind.equals("EXPERIENCE_GAP")) addReason(reasons, "经验缺口：" + finding.path("reason").asText());
+                else if (kind.equals("PARTIAL") && (finding.path("mandatoryGap").asBoolean()
+                        || finding.path("materialGap").asBoolean()
+                        || finding.path("requiresCvChange").asBoolean()))
+                    addReason(reasons, "PARTIAL 存在 mandatory/material/CV gap：" + finding.path("reason").asText());
+            }
+            if (reasons.isEmpty()) reasons.add("当前分析尚不满足自动首联条件");
+        }
+        return result;
+    }
+
+    private static void addReason(ArrayNode reasons, String value) {
+        if (value == null || value.isBlank()) return;
+        for (var reason : reasons) if (reason.asText().equals(value)) return;
+        reasons.add(value);
+    }
+
     ObjectNode gaps() {
         return store.write(c -> {
             var result = object(); var suggestions = result.putArray("suggestions");

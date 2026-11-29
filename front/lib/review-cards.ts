@@ -9,6 +9,7 @@
  */
 
 export type ReviewFilter = 'ALL' | 'MATCH' | 'STRENGTHEN' | 'INELIGIBLE' | 'UNANALYZED'
+export type BossReviewDecision = 'AUTO_CONTACT' | 'REVIEW' | 'SKIP'
 export type ReviewRequirementKind =
   | 'SUPPORTED'
   | 'PARTIAL'
@@ -61,6 +62,8 @@ export interface JobReviewCard {
   statusLabel: string
   verdict: string
   verdictLabel: string
+  decision?: BossReviewDecision
+  decisionReasons?: string[]
   reason: string
   nextAction: string
   requirements: ReviewRequirement[]
@@ -92,6 +95,12 @@ export const REVIEW_VERDICT_LABELS: Record<string, string> = {
   MATCH: '建议投',
   MISMATCH: '不匹配',
   UNDETERMINED: '待定',
+}
+
+export const REVIEW_DECISION_LABELS: Record<string, string> = {
+  AUTO_CONTACT: '自动首联',
+  REVIEW: '需要审核',
+  SKIP: '已跳过',
 }
 
 export const REVIEW_REQUIREMENT_LABELS: Record<string, string> = {
@@ -137,6 +146,11 @@ export function reviewStatusLabel(card: Pick<JobReviewCard, 'status' | 'statusLa
 
 export function reviewVerdictLabel(card: Pick<JobReviewCard, 'verdict' | 'verdictLabel'>): string {
   return chineseOr(card.verdictLabel, REVIEW_VERDICT_LABELS[card.verdict]) || '待定'
+}
+
+export function reviewDecisionLabel(card: Pick<JobReviewCard, 'decision'>): string {
+  if (!card.decision) return ''
+  return REVIEW_DECISION_LABELS[card.decision] || '决策待核对'
 }
 
 export function reviewRequirementLabel(kind: string): string {

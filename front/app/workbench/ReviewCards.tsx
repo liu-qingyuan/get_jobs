@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import {
   filterReviewCards,
   reviewChannelLabel,
+  reviewDecisionLabel,
   reviewLanguageLabel,
   reviewPreparationLabel,
   reviewRegionLabel,
@@ -30,6 +31,11 @@ const statusBadge: Record<string, string> = {
   NOT_ANALYZED: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
   ANALYSIS_EXCEPTION: 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200',
   ANALYSIS_READY: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200',
+}
+const decisionBadge: Record<string, string> = {
+  AUTO_CONTACT: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200',
+  REVIEW: 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200',
+  SKIP: 'bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-100',
 }
 const channelOptions = ['OFFICIAL', 'OFFERTODAY', 'JOBSDB', 'BOSS', 'LIEPIN', 'JOB51', 'ZHILIAN'] as const
 
@@ -159,6 +165,8 @@ export default function ReviewCards({
               <span className="mt-1 block font-semibold">{card.company} · {card.title}</span>
               <span className={`mt-2 ${badge} ${statusBadge[card.verdict === 'MATCH' && card.status !== 'INELIGIBLE' ? 'MATCH' : card.status] ?? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'}`}>{reviewStatusLabel(card)}</span>
               <span className="mt-1 block text-sm">匹配结论：{reviewVerdictLabel(card)}</span>
+              {card.decision && <span className="mt-1 block text-sm">首联决策：<span className={`${badge} ${decisionBadge[card.decision]}`}>{reviewDecisionLabel(card)}</span></span>}
+              {card.decisionReasons?.[0] && <span className="mt-1 block text-xs text-slate-600 line-clamp-2 dark:text-slate-300">决策原因：{card.decisionReasons[0]}</span>}
               <span className="mt-1 block text-sm text-slate-600 line-clamp-2 dark:text-slate-300">主要要求：{requirementSummary(card)}</span>
               <span className="mt-1 block text-sm text-slate-600 line-clamp-2 dark:text-slate-300">缺口：{gapSummary(card)}</span>
               {card.reason && <span className="mt-1 block text-xs font-medium text-amber-800 dark:text-amber-200">{card.reason}</span>}
@@ -183,8 +191,15 @@ function ReviewDetail({ card, onOpenAudit }: { card: JobReviewCard; onOpenAudit?
       <p className="mt-2 flex flex-wrap items-center gap-2">
         <span className={`${badge} ${statusBadge[card.verdict === 'MATCH' && card.status !== 'INELIGIBLE' ? 'MATCH' : card.status] ?? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'}`}>{reviewStatusLabel(card)}</span>
         <span className="text-sm font-semibold">匹配结论：{reviewVerdictLabel(card)}</span>
+        {card.decision && <span className={`${badge} ${decisionBadge[card.decision]}`}>首联决策：{reviewDecisionLabel(card)}</span>}
         {card.stale && <span className="text-xs text-amber-800 dark:text-amber-200">输入已变化，当前结论待定</span>}
       </p>
+      {card.decisionReasons && card.decisionReasons.length > 0 && <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2 text-sm dark:border-slate-700 dark:bg-slate-800">
+        <p className="font-semibold">决策原因</p>
+        <ul className="mt-1 list-inside list-disc space-y-1">
+          {card.decisionReasons.map((reason, index) => <li key={`${reason}-${index}`} className="whitespace-pre-wrap break-words">{reason}</li>)}
+        </ul>
+      </div>}
       {card.reason && <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200" data-review-reason>{card.reason}</p>}
       {card.url && /^https?:\/\//i.test(card.url) && <a className="mt-2 inline-block text-sm text-indigo-700 underline dark:text-indigo-300" href={card.url} target="_blank" rel="noopener noreferrer">打开岗位链接 ↗</a>}
     </div>
