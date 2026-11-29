@@ -45,7 +45,7 @@ export interface Resume {
 
 export interface TaskEvent {
   id: string
-  type: EventType | 'APPROVED' | 'RUNNING' | 'PROCESS_ENDED' | 'RECOVERED' | 'DRAFT'
+  type: EventType | 'APPROVED' | 'RUNNING' | 'PROCESS_ENDED' | 'RECOVERED' | 'DRAFT' | 'MESSAGE_APPROVED'
   message: string
   evidence?: string
   source: string
@@ -120,6 +120,11 @@ export interface Task {
   contactVerified?: boolean
   platformJobId?: string
   attemptId?: string
+  claimedAttemptId?: string
+  outboundClaim?: string
+  cvClaim?: string
+  executionResourceId?: string
+  observedExecutionContext?: { conversationId?: string }
   snapshot?: {
     resume: Resume
     initialMessage: string
@@ -232,9 +237,10 @@ export interface ScopeWorkspace {
   usage: Record<ScopeMeter, number>
   authorizations: Array<{
     id: string; scopeVersion: number; status: 'FROZEN' | 'CONSUMED'; source: 'SCOPE_POLICY'
+    taskId?: string; attemptId?: string; executionResourceId?: string; consumedAt?: string
     request: { action: Exclude<ScopeAction, 'PROJECT_EXECUTE' | 'PROJECT_VERIFY' | 'PROJECT_FEEDBACK'>; target: { title: string; url: string } } |
       { action: 'PROJECT_EXECUTE' | 'PROJECT_VERIFY' | 'PROJECT_FEEDBACK'; projectId: string; directory: string }
-    result?: { outcome: string; evidence: string }
+    result?: { outcome: string; evidence: string; resolution?: { outcome: string; evidence: string } }
   }>
 }
 

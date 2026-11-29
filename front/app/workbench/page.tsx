@@ -17,6 +17,10 @@ import {
   type ReviewFilter,
 } from '@/lib/review-cards'
 import {
+  bossMessageConfirmation, canReviewBossMessage, EVENT_NAMES as eventName,
+  manualReportOptions, reportConfirmation, reportRequiresEvidence,
+} from '@/lib/workbench-task-actions'
+import {
   type BossMessageDraft, type Channel, type EventType, type Fact, type FactInput, type Language, type OfferTodayDiscovery, type Region, type Resume,
   type Task, type TaskInput, type TaskKind, type TaskState, type WorkbenchState,
   workbenchFile, workbenchGet, workbenchJson, workbenchUpload,
@@ -32,12 +36,6 @@ const channelName: Record<Channel, string> = { OFFICIAL: '公司官网', JOBSDB:
 const stateName: Record<TaskState, string> = {
   PENDING: '待批准', APPROVED: '已批准', RUNNING: '执行中', NEEDS_INPUT: '待人工处理',
   FAILED: '执行失败', UNKNOWN: '提交结果未知', SUBMITTED: '已记录回执', COMPLETED: '已完成',
-}
-const eventName: Record<string, string> = {
-  APPROVED: '材料已批准', RUNNING: '执行器已启动', PROCESS_ENDED: '执行器结束', RECOVERED: '中断恢复', DRAFT: '已生成待审核草稿',
-  PROGRESS: '进展', NEEDS_INPUT: '需要人工处理', FAILED: '失败', SUBMITTING: '提交前占位（结果未知）',
-  SUBMITTED: '确认已提交', EMPLOYER_STATUS: '人工核对雇主状态',
-  CONTACTED: '已联系（未送达简历）', CV_DELIVERED: '简历已送达', MESSAGE_APPROVED: 'Boss 招呼语已核准',
 }
 const alertStates: TaskState[] = ['NEEDS_INPUT', 'FAILED', 'UNKNOWN']
 const resumeInstruction = '仅产出待人工审核的简历草稿；不得自行批准、投递或声称已导出 PDF。'
@@ -299,13 +297,7 @@ function WorkbenchPage() {
     ? selected.state === 'UNKNOWN' ? ['PROGRESS', ...(!selected.contactReceipt ? ['CONTACTED' as EventType] :
         !selected.cvReceipt ? ['CV_DELIVERED' as EventType] : [])]
       : selected.state === 'RUNNING' ? ['PROGRESS', 'NEEDS_INPUT', 'FAILED'] : []
-    : selected ? [
-      ...(selected.state === 'APPROVED' || selected.state === 'NEEDS_INPUT' ? ['PROGRESS'] as EventType[] : []),
-      ...(selected.state === 'RUNNING' ? ['PROGRESS', 'NEEDS_INPUT', 'FAILED'] as EventType[] : []),
-      ...(selected.kind === 'APPLICATION' && selected.state === 'RUNNING' ? ['SUBMITTING'] as EventType[] : []),
-      ...(selected.kind === 'APPLICATION' && selected.state === 'UNKNOWN' ? ['SUBMITTED'] as EventType[] : []),
-      ...(selected.kind === 'APPLICATION' ? ['EMPLOYER_STATUS'] as EventType[] : []),
-    ] : []
+    : selected ? manualReportOptions(selected) : []
   const chosenEventType = eventOptions.includes(eventType) ? eventType : eventOptions[0]
   const receiptEvent = chosenEventType === 'CONTACTED' || chosenEventType === 'CV_DELIVERED'
 
@@ -380,7 +372,7 @@ function WorkbenchPage() {
       setActionError('请先生成或填写完整招呼语正文，再显式核准。')
       return
     }
-    if (!window.confirm(`核准 Boss「${task.company || '未指定公司'} · ${task.title}」的完整招呼语？\n\n${message}\n\n核准绑定此 task/attempt、岗位、JD、材料版本与 UTF-8 正文 SHA256；之后修改一个字、空格或换行都会使旧核准失效，必须重新核准。`)) return
+    if (!window.confirm(bossMessageConfirmation(task, message))) return
     void act('核准 Boss 招呼语', () => workbenchJson<Task>('/boss/approve-message', 'POST', { taskId: task.id, message }), () => {
       setBossDraft(null)
       setBossMessage(message)
@@ -422,7 +414,7 @@ function WorkbenchPage() {
   function reportEvent(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!selected || !chosenEventType || !eventMessage.trim()) return
-    if (['SUBMITTED', 'EMPLOYER_STATUS', 'CONTACTED', 'CV_DELIVERED'].includes(chosenEventType) && !eventEvidence.trim()) {
+    if (reportRequiresEvidence(chosenEventType) && !eventEvidence.trim()) {
       setActionError('提交回执或人工核对必须填写可核对的证据。')
       return
     }
@@ -432,8 +424,8 @@ function WorkbenchPage() {
       setActionError('OfferToday 回执缺少冻结岗位/尝试/附件信息，或尚未填写会话 ID 与消息 ID；不能记录送达。')
       return
     }
-    if (chosenEventType === 'SUBMITTING' && !window.confirm('提交前登记后，任务将变为结果未知；即使中断也不能自动重试。确认已到实际提交前？')) return
-    if (chosenEventType === 'SUBMITTED' && !window.confirm('确认回执确实对应此岗位的这次提交？没有明确回执请保持结果未知。')) return
+    const confirmation = reportConfirmation(chosenEventType)
+    if (confirmation && !window.confirm(confirmation)) return
     if (receiptEvent && !window.confirm(chosenEventType === 'CONTACTED'
       ? '确认此岗位此次尝试的首条消息有新鲜会话回执？仅记录已联系，绝不表示简历已送达。'
       : '确认此岗位此次尝试的简历附件已送达同一会话，且与批准的 CV SHA256 一致？选择文件或点击发送不算回执。')) return
@@ -668,7 +660,7 @@ function WorkbenchPage() {
                     placeholder="点击「生成草稿」，或直接填写你将要发送的完整正文" />
                   <div className="mt-2 flex flex-wrap gap-2">
                     <Button type="button" size="sm" disabled={!!working || !selected.snapshot || !selected.attemptId} onClick={() => void generateBossDraft(selected)}>{working === '生成 Boss 招呼语草稿' ? '生成中…' : '生成草稿'}</Button>
-                    <Button type="button" size="sm" variant="outline" disabled={!!working || !bossMessage.trim() || !selected.attemptId || !['PENDING', 'APPROVED', 'NEEDS_INPUT', 'FAILED'].includes(selected.state)} onClick={() => approveBossMessage(selected)}>显式核准当前完整正文</Button>
+                    <Button type="button" size="sm" variant="outline" disabled={!!working || !bossMessage.trim() || !canReviewBossMessage(selected)} onClick={() => approveBossMessage(selected)}>显式核准当前完整正文</Button>
                   </div>
                   {!selected.snapshot && <p className={`${small} mt-2`}>尚无可核准材料快照；请先按原流程批准岗位与材料（此 Boss 任务还不能从工作台启动）。</p>}
                   {bossMessageDirty && <p className="mt-2 rounded-lg bg-amber-100 p-2 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">正文已被本地编辑，已核准版本失效；请重新显式核准后再启动。</p>}
