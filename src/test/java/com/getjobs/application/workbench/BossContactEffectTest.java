@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -279,6 +280,72 @@ class BossContactEffectTest {
         assertThrows(WorkbenchException.class,
                 () -> effect.run(changed, event -> ack(event), run, () -> false));
         verify(boss, never()).firstContact(any(), any());
+    }
+
+    @Test void missingAutomaticApprovalIsFilledOnceBeforeTheGateAndAClaimedTaskCannotEnterAgain() throws Exception {
+        var service = new WorkbenchService(root.resolve("state"), root.resolve("legacy"), json, null, Map.of(), null, () -> MESSAGE);
+        var task = runningAutomaticTask(service);
+        var boss = mock(BossJobService.class);
+        var browser = mock(PlaywrightManager.class);
+        when(browser.profileDirectory()).thenReturn(root.resolve("synthetic-profile"));
+        when(boss.firstContact(any(), any())).thenAnswer(invocation -> {
+            Boss.FirstContactRequest request = invocation.getArgument(0);
+            assertEquals(MESSAGE, request.approvedMessage());
+            assertEquals("AUTO_POLICY", service.task("task-1").at("/bossMessageApproval/source").asText());
+            Boss.FirstContactGate gate = invocation.getArgument(1);
+            gate.beforeClaim(pageWithAccount());
+            return new Boss.FirstContactOutcome("claimed", "unknown", "not attempted", "", "", "no fresh receipt");
+        });
+        var effect = new BossContactEffect(browser, boss, json, root.resolve("attempts"), service);
+        var bundle = bundle(service, task);
+        var events = new ArrayList<ObjectNode>();
+        effect.run(bundle, event -> {
+            events.add(event);
+            if (event.path("type").asText().equals("SUBMITTING")) {
+                service.store.write(c -> {
+                    var claimed = service.store.get(c, "task", "task-1");
+                    claimed.put("state", "UNKNOWN").put("outboundClaim", "grant-1").put("claimedAttemptId", "attempt-1");
+                    service.store.save(c, "task", claimed);
+                    return null;
+                });
+            }
+            return ack(event);
+        }, root.resolve("run"), () -> false);
+
+        assertThrows(WorkbenchException.class, () -> effect.run(bundle, this::ack, root.resolve("retry"), () -> false));
+        assertEquals(1, events.stream().filter(event -> event.path("type").asText().equals("SUBMITTING")).count());
+        assertEquals(1, service.task("task-1").path("bossMessageApprovals").size());
+        verify(boss, times(1)).firstContact(any(), any());
+    }
+
+    @Test void automaticGreetingChangedBeforeTheClickGateStopsBeforeStageClaim() throws Exception {
+        var greeting = new AtomicReference<>(MESSAGE);
+        var service = new WorkbenchService(root.resolve("state"), root.resolve("legacy"), json, null, Map.of(), null, greeting::get);
+        var task = runningAutomaticTask(service);
+        var boss = mock(BossJobService.class);
+        when(boss.firstContact(any(), any())).thenAnswer(invocation -> {
+            greeting.set(MESSAGE + " ");
+            Boss.FirstContactGate gate = invocation.getArgument(1);
+            gate.beforeClaim(pageWithAccount());
+            throw new AssertionError("The click gate accepted changed configuration");
+        });
+        var effect = new BossContactEffect(mock(PlaywrightManager.class), boss, json, root.resolve("attempts"), service);
+        var events = new ArrayList<ObjectNode>();
+        var blocked = assertThrows(WorkbenchException.class, () -> effect.run(bundle(service, task), event -> {
+            events.add(event);
+            return ack(event);
+        }, root.resolve("run"), () -> false));
+
+        assertTrue(blocked.getMessage().contains("招呼语已变化"));
+        assertTrue(events.isEmpty());
+        assertFalse(service.task("task-1").has("outboundClaim"));
+        assertEquals(1, service.task("task-1").path("bossMessageApprovals").size());
+    }
+
+    private ObjectNode runningAutomaticTask(WorkbenchService service) throws Exception {
+        var task = rawTask(service, JD).put("state", "RUNNING").put("cycleId", "cycle-1")
+                .put("approvalSource", "SCOPE_POLICY").put("autoApply", true);
+        return service.store.write(c -> { service.store.save(c, "task", task); return task; });
     }
 
     @Test void oneCharacterSpaceOrNewlineChangeInTheFrozenBodyIsRejectedBeforeAnyServiceCall() throws Exception {

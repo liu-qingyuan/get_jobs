@@ -248,6 +248,10 @@ class WorkbenchBossMessageHttpTest {
 
         var approved = post(http, "/boss/approve-message", json.createObjectNode().put("taskId", a).put("message", exact));
         var v1 = approved.path("bossMessageApproval");
+        assertFalse(approved.has("autoApply"));
+        assertEquals("USER_REVIEW", v1.path("source").asText());
+        assertEquals("user", approved.path("events").valueStream()
+                .filter(e -> e.path("type").asText().equals("MESSAGE_APPROVED")).findFirst().orElseThrow().path("source").asText());
         assertEquals(1, v1.path("version").asInt());
         assertEquals(exact, v1.path("message").asText());
         assertEquals(WorkbenchService.hash(exact.getBytes(StandardCharsets.UTF_8)), v1.path("messageSha256").asText());

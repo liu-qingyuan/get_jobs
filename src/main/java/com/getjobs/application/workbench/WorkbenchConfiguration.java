@@ -2,6 +2,7 @@ package com.getjobs.application.workbench;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.getjobs.application.service.BossService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.ObjectProvider;
 import com.getjobs.worker.boss.BossCandidateReader;
@@ -14,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 import static com.getjobs.application.workbench.WorkbenchConnections.Status.*;
 
 @Configuration(proxyBeanMethods=false)
@@ -22,12 +24,15 @@ public class WorkbenchConfiguration {
             @Value("${workbench.jobsdb-dir:.jobsdb}") String jobsdb, ObjectMapper json,
             @Value("${workbench.projects-root:}") String projectsRoot,
             ObjectProvider<PlaywrightManager> browsers, ObjectProvider<BossJobService> bossJobs,
+            ObjectProvider<BossService> bossConfigs,
             @Value("${workbench.boss-contact-enabled:true}") boolean bossContactEnabled) {
         var legacyBoss = bossJobs.getIfAvailable();
         boolean bossContact = bossContactEnabled && browsers.getIfAvailable() != null && legacyBoss != null;
         WorkbenchBossMessage.Drafter bossDrafter = legacyBoss == null ? null : legacyBoss::draftMessageForMaterial;
+        var bossConfig = bossConfigs.getIfAvailable();
+        Supplier<String> bossSayHi = bossConfig == null ? () -> "" : () -> bossConfig.loadBossConfig().getSayHi();
         return new WorkbenchService(Path.of(root), Path.of(jobsdb), json, projectsRoot.isBlank() ? null : Path.of(projectsRoot),
-                bossContact ? Map.of("BOSS", List.of("in-process-contact")) : Map.of(), bossDrafter);
+                bossContact ? Map.of("BOSS", List.of("in-process-contact")) : Map.of(), bossDrafter, bossSayHi);
     }
     @Bean(destroyMethod="close") WorkbenchRunner workbenchRunner(WorkbenchService service, ObjectMapper json,
             ObjectProvider<PlaywrightManager> browsers, ObjectProvider<BossJobService> bossJobs,

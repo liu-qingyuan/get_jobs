@@ -69,11 +69,27 @@ final class WorkbenchWorkflow {
                     for (var row : store.list(c, "candidate")) if ((row.path("runId").asText().equals(cycle.path("discoveryRunId").asText()) || contains(cycle, row.path("id").asText()))
                             && !processed.contains(row.path("id").asText())) {
                         var entry = entry(cycle, row.path("id").asText());
-                        var task = entry.has("taskId") ? store.get(c, "task", entry.path("taskId").asText()) : service.findPolicyTask(c, row.path("url").asText(), row.path("scopeVersion").asInt());
+                        boolean boss = row.path("channel").asText().equals("BOSS");
+                        ObjectNode task;
+                        if (entry.has("taskId")) {
+                            task = store.get(c, "task", entry.path("taskId").asText());
+                            if (boss && !startedBossContact(task)) {
+                                var existing = service.findPolicyTask(c, row.path("url").asText(), row.path("scopeVersion").asInt());
+                                if (existing != null && startedBossContact(existing)) task = existing;
+                            }
+                        } else {
+                            task = service.findPolicyTask(c, row.path("url").asText(), row.path("scopeVersion").asInt());
+                        }
                         if (task != null) {
-                            entry.put("taskId", task.path("id").asText()).put("packageId", task.path("packageId").asText());
-                            if (Set.of("UNKNOWN", "SUBMITTED", "RUNNING").contains(task.path("state").asText())) {
-                                entry.put("status", task.path("state").asText()).put("reason", "复用此岗位的既有 task/attempt；已开始的动作不重放");
+                            String state = task.path("state").asText();
+                            boolean started = boss ? startedBossContact(task) : Set.of("UNKNOWN", "SUBMITTED", "RUNNING").contains(state);
+                            if (!boss || started) {
+                                entry.put("taskId", task.path("id").asText());
+                                if (task.has("packageId")) entry.set("packageId", task.path("packageId"));
+                                else entry.remove("packageId");
+                            }
+                            if (started) {
+                                entry.put("status", state).put("reason", "复用此岗位的既有 task/attempt；已开始的动作不重放");
                                 continue;
                             }
                         }
@@ -86,8 +102,19 @@ final class WorkbenchWorkflow {
                     var batch = input.deepCopy(); var selected = batch.putArray("candidateIds");
                     ids.subList(offset, Math.min(ids.size(), offset + 20)).forEach(selected::add);
                     stage(cycle, "MATCH"); service.matching.start(batch, analyzer);
-                    stage(cycle, "PREPARE"); service.preparation.prepare(batch, analyzer);
-                    for (var candidateId : selected) {
+                    var prepareBatch = batch.deepCopy();
+                    var eligible = prepareBatch.putArray("candidateIds");
+                    store.read(c -> {
+                        for (var candidateId : selected) {
+                            var candidate = store.get(c, "candidate", candidateId.asText());
+                            if (!candidate.path("channel").asText().equals("BOSS") || routeBoss(c, cycle, candidate))
+                                eligible.add(candidateId);
+                        }
+                        return null;
+                    });
+                    if (eligible.isEmpty()) continue;
+                    stage(cycle, "PREPARE"); service.preparation.prepare(prepareBatch, analyzer);
+                    for (var candidateId : eligible) {
                         require(!Thread.currentThread().isInterrupted(), "执行器已停止；保留安全断点");
                         var entry = entry(cycle, candidateId.asText());
                         var record = store.write(c -> {
@@ -110,10 +137,17 @@ final class WorkbenchWorkflow {
                         try {
                             var task = service.policyTask(record, entry.path("taskId").asText(), ((ObjectNode) cycle.path("input")).deepCopy().put("cycleId", cycle.path("id").asText()));
                             entry.put("taskId", task.path("id").asText()); save(cycle);
-                            executor.execute(task.path("id").asText());
-                            task = service.task(task.path("id").asText());
-                            entry.put("status", task.path("state").asText()).put("reason", task.path("state").asText().equals("SUBMITTED") ? "对应回执已登记，不代表雇主已读" : "保留单岗证据；未知结果不重投，已知未外发例外可处理后恢复");
-                            exceptions |= !task.path("state").asText().equals("SUBMITTED");
+                            String reason;
+                            if (task.path("state").asText().equals("APPROVED")) {
+                                executor.execute(task.path("id").asText());
+                                task = service.task(task.path("id").asText());
+                                reason = completed(task) ? "对应回执已登记，不代表雇主已读" : "保留单岗证据；未知结果不重投，已知未外发例外可处理后恢复";
+                            } else {
+                                var events = task.path("events");
+                                reason = events.path(events.size() - 1).path("message").asText();
+                            }
+                            entry.put("status", task.path("state").asText()).put("reason", reason);
+                            exceptions |= !completed(task);
                         } catch (Exception e) {
                             entry.put("status", "EXCEPTION").put("reason", message(e)); exceptions = true;
                             if (message(e).contains("累计预算不足")) cycle.put("pauseReason", message(e));
@@ -159,7 +193,9 @@ final class WorkbenchWorkflow {
                 input.put("runId", discovery.path("id").asText());
             }
             // Previously attempted entries still participate in the result after a resume.
-            for (var entry : cycle.path("entries")) if (entry.has("taskId") && !service.task(entry.path("taskId").asText()).path("state").asText().equals("SUBMITTED")) exceptions = true;
+            for (var entry : cycle.path("entries")) if (entry.has("taskId")
+                    && !Set.of("REVIEW", "SKIP").contains(entry.path("status").asText())
+                    && !completed(service.task(entry.path("taskId").asText()))) exceptions = true;
             cycle.put("status", !discovery.path("status").asText().equals("COMPLETED") ? "CHECKPOINT" : exceptions ? "EXCEPTION" : prepared ? "PREPARED" : "COMPLETED");
             if (!Set.of("COMPLETED", "PREPARED").contains(cycle.path("status").asText())) {
                 store.write(c -> {
@@ -168,8 +204,11 @@ final class WorkbenchWorkflow {
                         if (entry.has("packageId")) record = store.get(c, "preparation", entry.path("packageId").asText());
                         if (record == null) continue;
                         var target = (ObjectNode) record.path("target");
-                        String action = Set.of("OFFERTODAY", "BOSS").contains(target.path("channel").asText()) ? "CONTACT" : "APPLY";
-                        if (entry.has("taskId") && store.get(c, "task", entry.path("taskId").asText()).has("contactReceipt")) action = "SEND_CV";
+                        String channel = target.path("channel").asText();
+                        if (channel.equals("BOSS") && Set.of("CONTACTED", "REVIEW", "SKIP").contains(entry.path("status").asText())) continue;
+                        String action = firstAction(target);
+                        if (entry.has("taskId") && channel.equals("OFFERTODAY")
+                                && store.get(c, "task", entry.path("taskId").asText()).has("contactReceipt")) action = "SEND_CV";
                         var decision = service.scope.executionDecision(c, cycle.path("scopeVersion").asInt(), target, action, entry.path("taskId").asText("preparation"), false);
                         for (var code : decision.path("reasonCodes")) if (Set.of("VERSION_CHANGED", "INACTIVE", "EXPIRED", "MATERIAL_CHANGED", "BUDGET_EXHAUSTED", "NO_SCOPE").contains(code.asText())) cycle.put("pauseReason", decision.path("reasons").toString());
                     }
@@ -185,6 +224,31 @@ final class WorkbenchWorkflow {
             catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
         }
         save(cycle);
+    }
+
+    private boolean completed(ObjectNode task) {
+        String state = task.path("state").asText();
+        return state.equals("SUBMITTED") || state.equals("CONTACTED") && task.path("channel").asText().equals("BOSS");
+    }
+
+    private boolean routeBoss(Connection c, ObjectNode cycle, ObjectNode candidate) throws Exception {
+        var analysis = service.matching.view(c, candidate);
+        var scopeDecision = service.scope.matchingDecision(c, cycle.path("scopeVersion").asInt(), candidate);
+        var routing = service.matching.bossDecision(c, candidate, analysis, scopeDecision);
+        var entry = entry(cycle, candidate.path("id").asText());
+        String decision = routing.path("decision").asText();
+        var reasons = routing.path("decisionReasons");
+        entry.put("decision", decision).set("decisionReasons", reasons);
+        entry.remove("suggestions");
+        if (decision.equals("AUTO_CONTACT")) return true;
+        entry.put("status", decision).put("reason", reasons.path(0).asText());
+        if (decision.equals("REVIEW")) {
+            var suggestions = entry.putArray("suggestions");
+            if (!analysis.path("stale").asBoolean()) for (var finding : analysis.path("findings"))
+                if (finding.has("suggestion")) suggestions.add(finding.path("suggestion"));
+            if (suggestions.isEmpty()) suggestions.add(object().put("goal", "核对分析原因及已确认事实或核准简历，补充依据后重新匹配"));
+        }
+        return false;
     }
 
     ObjectNode workspace(Connection c) throws Exception {

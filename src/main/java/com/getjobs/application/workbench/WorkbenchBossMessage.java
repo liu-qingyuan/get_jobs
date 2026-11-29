@@ -10,18 +10,20 @@ import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Draft preview and the immutable exact-message approval for one Boss target.
  *
  * <p>The model path only reads the frozen JD, approved facts and approved resume body. It never
- * writes an approval, claims a job or touches a page. The send path only reads an existing
+ * writes an approval, claims a job or touches a page. Sending uses a frozen manual or policy
  * approval and never calls a model. Both sides bind the canonical job, this attempt, the JD hash,
  * the frozen resume/facts hash and the UTF-8 bytes of the complete message.</p>
  */
 final class WorkbenchBossMessage {
     static final String RULES = "boss-material-message-v1";
-    /** A started/unknown/submitted attempt can never gain a new approval or a retry. */
+    private static final String AUTO_POLICY = "AUTO_POLICY";
+    /** States that still permit an explicit operator approval. */
     private static final Set<String> APPROVABLE_STATES = Set.of("PENDING", "APPROVED", "NEEDS_INPUT", "FAILED");
 
     @FunctionalInterface
@@ -39,11 +41,13 @@ final class WorkbenchBossMessage {
     private final WorkbenchService service;
     private final WorkbenchStore store;
     private final Drafter drafter;
+    private final Supplier<String> sayHi;
 
-    WorkbenchBossMessage(WorkbenchService service, Drafter drafter) {
+    WorkbenchBossMessage(WorkbenchService service, Drafter drafter, Supplier<String> sayHi) {
         this.service = service;
         this.store = service.store;
         this.drafter = drafter;
+        this.sayHi = sayHi;
     }
 
     private ObjectNode object() { return service.json.createObjectNode(); }
@@ -94,28 +98,11 @@ final class WorkbenchBossMessage {
             String state = task.path("state").asText();
             WorkbenchService.require(APPROVABLE_STATES.contains(state),
                     "任务已开始或已经结束，不能再核准招呼语；UNKNOWN/SUBMITTED 不允许重投");
-            var material = material(task);
-            int version = task.path("bossMessageApprovals").size() + 1;
-            var approval = object().put("approvalId", WorkbenchService.id())
-                    .put("version", version).put("taskId", material.taskId())
-                    .put("attemptId", material.attemptId())
-                    .put("packageId", task.path("packageId").asText())
-                    .put("materialVersion", material.materialVersion())
-                    .put("url", material.canonicalUrl()).put("platformJobId", material.platformJobId())
-                    .put("company", material.company()).put("title", material.title())
-                    .put("jdSha256", material.jdSha256())
-                    .put("resumeSha256", material.resumeSha256())
-                    .put("resumeContentSha256", material.resumeContentSha256())
-                    .put("factsSha256", material.factsSha256())
-                    .put("materialsSha256", material.materialsSha256())
-                    .put("message", message)
-                    .put("messageSha256", WorkbenchService.hash(message.getBytes(StandardCharsets.UTF_8)))
-                    .put("approvedAt", WorkbenchService.now()).put("source", "USER_REVIEW");
-            task.withArray("bossMessageApprovals").add(approval.deepCopy());
-            task.set("bossMessageApproval", approval);
-            // A cycle can stop at NEEDS_INPUT because no greeting had been approved yet. Approval is
-            // the missing precondition; only a known-unsent task with current materials may return
-            // to APPROVED for the explicit start action.
+            WorkbenchService.require(!task.path("autoApply").asBoolean(), "Boss 自动首联使用已配置的招呼语");
+            var approval = approval(material(task), message, "USER_REVIEW");
+            recordApproval(task, approval, "user", "操作者核准 Boss 招呼语 v" + approval.path("version").asInt()
+                    + "；绑定岗位、attempt、JD、材料与完整正文；发送阶段不再调用模型");
+            // A known-unsent manual task can return to APPROVED for explicit start if its materials are current.
             if (Set.of("NEEDS_INPUT", "FAILED").contains(state)
                     && !task.has("outboundClaim") && !task.has("contactReceipt") && !task.has("claimedAttemptId")
                     && !task.path("packageId").asText().isBlank()) {
@@ -123,13 +110,88 @@ final class WorkbenchBossMessage {
                 var decision = service.preparation.check(c, record, "PREPARE", task.path("id").asText());
                 if (decision.path("allowed").asBoolean()) task.put("state", "APPROVED");
             }
-            append(task, "MESSAGE_APPROVED",
-                    "操作者核准 Boss 招呼语 v" + version + "；绑定岗位、attempt、JD、材料与完整正文；发送阶段不再调用模型",
-                    "messageSha256=" + approval.path("messageSha256").asText()
-                            + "; materialsSha256=" + approval.path("materialsSha256").asText());
             store.save(c, "task", task);
             return service.publicTask(task);
         });
+    }
+
+    /** Uses the caller's task transaction. RUNNING can only fill an approval before any claim. */
+    void autoApprove(Connection c, ObjectNode task) throws Exception {
+        requireUnclaimedAutomatic(task);
+        String message = configuredGreeting();
+        try {
+            if (task.has("bossMessageApproval") || !task.path("bossMessageApprovals").isEmpty()) {
+                requireCurrentAutomatic(task, message);
+                return;
+            }
+            var approval = approval(material(task), message, AUTO_POLICY).put("decision", "AUTO_CONTACT");
+            recordApproval(task, approval, AUTO_POLICY, "范围策略自动核准 Boss 配置招呼语；绑定岗位、attempt、JD、材料与完整正文");
+        } catch (WorkbenchException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new WorkbenchException(409, "无法核验 Boss 自动首联的冻结材料");
+        }
+        store.save(c, "task", task);
+    }
+
+    ObjectNode autoApprove(String taskId) {
+        return store.write(c -> {
+            var task = store.get(c, "task", taskId);
+            WorkbenchService.require(task.path("state").asText().equals("RUNNING"), "Boss 自动首联只执行当前运行中的任务");
+            autoApprove(c, task);
+            return task;
+        });
+    }
+
+    ObjectNode requireCurrentAutomatic(ObjectNode task) throws Exception {
+        requireUnclaimedAutomatic(task);
+        return requireCurrentAutomatic(task, configuredGreeting());
+    }
+
+    private ObjectNode requireCurrentAutomatic(ObjectNode task, String message) throws Exception {
+        var approval = requireCurrent(task);
+        WorkbenchService.require(approval.path("source").asText().equals(AUTO_POLICY)
+                        && approval.path("decision").asText().equals("AUTO_CONTACT"), "Boss 缺少当前自动首联审批");
+        WorkbenchService.require(approval.path("message").asText().equals(message), "Boss 配置招呼语已变化，旧核准失效");
+        return approval;
+    }
+
+    private void requireUnclaimedAutomatic(ObjectNode task) {
+        WorkbenchService.require(task.path("autoApply").isBoolean() && task.path("autoApply").asBoolean()
+                        && task.path("channel").asText().equals("BOSS") && task.path("kind").asText().equals("APPLICATION")
+                        && !task.path("cycleId").asText().isBlank() && !task.path("packageId").asText().isBlank()
+                        && task.path("approvalSource").asText().equals("SCOPE_POLICY"), "仅 Boss cycle 的 CONTACT 任务可自动核准招呼语");
+        String state = task.path("state").asText();
+        WorkbenchService.require((APPROVABLE_STATES.contains(state) || state.equals("RUNNING"))
+                        && !task.has("outboundClaim") && !task.has("contactReceipt") && !task.has("claimedAttemptId"),
+                "Boss 联系已占位或结束，不能自动核准或重投");
+    }
+
+    private String configuredGreeting() {
+        String message;
+        try { message = sayHi.get(); }
+        catch (RuntimeException e) { throw new WorkbenchException(409, "无法读取 Boss 招呼语配置 sayHi"); }
+        WorkbenchService.require(message != null && !message.isBlank(), "请配置 Boss 招呼语 sayHi");
+        WorkbenchService.require(message.length() <= 8000, "Boss 招呼语 sayHi 超出 8000 字符");
+        return message;
+    }
+
+    private ObjectNode approval(Material material, String message, String source) {
+        var approval = bindings(material);
+        approval.remove("rulesVersion");
+        return approval.put("approvalId", WorkbenchService.id())
+                .put("version", material.task().path("bossMessageApprovals").size() + 1)
+                .put("company", material.company()).put("title", material.title())
+                .put("message", message)
+                .put("messageSha256", WorkbenchService.hash(message.getBytes(StandardCharsets.UTF_8)))
+                .put("approvedAt", WorkbenchService.now()).put("source", source);
+    }
+
+    private void recordApproval(ObjectNode task, ObjectNode approval, String source, String message) {
+        task.withArray("bossMessageApprovals").add(approval.deepCopy());
+        task.set("bossMessageApproval", approval);
+        service.append(task, "MESSAGE_APPROVED", message, "messageSha256=" + approval.path("messageSha256").asText()
+                + "; materialsSha256=" + approval.path("materialsSha256").asText(), source);
     }
 
     /** The only body the send path may hand to Boss.firstContact. Never calls a model. */
@@ -259,13 +321,6 @@ final class WorkbenchBossMessage {
                 .put("resumeContentSha256", material.resumeContentSha256())
                 .put("factsSha256", material.factsSha256())
                 .put("materialsSha256", material.materialsSha256());
-    }
-
-    private void append(ObjectNode task, String type, String message, String evidence) {
-        task.withArray("events").add(object().put("id", WorkbenchService.id()).put("type", type)
-                .put("message", message).put("evidence", evidence).put("source", "user")
-                .put("at", WorkbenchService.now()));
-        task.put("updatedAt", WorkbenchService.now());
     }
 
     /** Preserve the exact body: no trim, normalization or newline folding. */

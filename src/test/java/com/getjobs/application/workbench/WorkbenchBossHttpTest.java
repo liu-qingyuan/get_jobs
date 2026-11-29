@@ -121,7 +121,7 @@ class WorkbenchBossHttpTest {
 
     @Test void bossContactOnlyEffectUsesTheTaskClaimAndRecordsAutoGreetingWithoutCv() throws Exception {
         var service = new WorkbenchService(root.resolve("state"), root.resolve("empty-legacy"), json, null,
-                Map.of("BOSS", List.of("boss-single-job")));
+                Map.of("BOSS", List.of("boss-single-job")), null, () -> "您好，我想了解这个岗位。");
         var calls = new AtomicInteger();
         BossSingleJobEffect effect = (bundle, emit, directory, stopped) -> {
             calls.incrementAndGet();
@@ -145,11 +145,11 @@ class WorkbenchBossHttpTest {
             await().atMost(Duration.ofSeconds(15)).until(() -> !runner.runtime().path("busy").asBoolean());
             var state = state(http);
             // The cycle already created and dispatched the durable task; reusing it is the only
-            // correct path. Minting a second task would have to replay an UNKNOWN attempt.
+            // correct path. Minting a second task would have to replay an already-contacted attempt.
             assertEquals(2, state.path("tasks").size(), state.toPrettyString());
             assertEquals(state.path("tasks").size(), calls.get(), state.toPrettyString());
             for (var saved : state.path("tasks")) {
-                assertEquals("UNKNOWN", saved.path("state").asText(), saved.toPrettyString());
+                assertEquals("CONTACTED", saved.path("state").asText(), saved.toPrettyString());
                 assertTrue(saved.has("outboundClaim"), saved.toPrettyString());
                 assertEquals(saved.path("attemptId").asText(), saved.path("claimedAttemptId").asText(), saved.toPrettyString());
                 assertTrue(saved.has("contactReceipt"), saved.toPrettyString());

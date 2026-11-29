@@ -38,9 +38,12 @@ class WorkbenchCycleContractHttpTest {
     static final String FACT = "Built a local Python search project with synthetic data.";
     static final String JD = "Responsibilities: develop and evaluate Python search applications using synthetic data. Requirements: demonstrable Python projects, clear documentation and repeatable evaluation tests.";
     static final String OFFER_URL = "https://www.offertoday.com/hk/job/AbCdEfGhIjKlMnOpQrStUv==";
+    static final String BOSS_GREETING = " 您好，我想了解这个岗位。\n谢谢。\n";
 
     WorkbenchService service() { return new WorkbenchService(root.resolve("state"), root.resolve("empty-ledger"), json); }
     WorkbenchService service(String channel, List<String> effect) {
+        if (channel.equals("BOSS")) return new WorkbenchService(root.resolve("state"), root.resolve("empty-ledger"), json,
+                null, java.util.Map.of(channel, effect), null, () -> BOSS_GREETING);
         return new WorkbenchService(root.resolve("state"), root.resolve("empty-ledger"), json, null, java.util.Map.of(channel, effect));
     }
     MockMvc http(WorkbenchService service, WorkbenchRunner runner) {
@@ -123,8 +126,13 @@ class WorkbenchCycleContractHttpTest {
                     if (root/'alias').exists(): url+='?utm_source=alias'
                     json.dump({'jobs':[{'url':url,'title':'Python engineer','company':'Synthetic Corp','description':%s,'descriptionComplete':True}]},open(b['resultPath'],'w'))
                 elif kind=='CANDIDATE_MATCH':
-                    finding='HARD_REQUIREMENT' if scenario=='MISMATCH' else 'SUPPORTED'
-                    json.dump({'results':[{'candidateId':j['candidateId'],'jdSha256':j['jdSha256'],'findings':[{'kind':finding,'requirementQuote':j['description'],'reason':'Synthetic matching fixture','evidence':[{'type':'FACT','id':j['facts'][0]['id'],'quote':j['facts'][0]['value']}]}]} for j in b['candidates']]},open(b['resultPath'],'w'))
+                    finding={'MISMATCH':'HARD_REQUIREMENT','REVIEW':'EXPERIENCE_GAP'}.get(scenario,'SUPPORTED')
+                    results=[]
+                    for j in b['candidates']:
+                        item={'kind':finding,'requirementQuote':j['description'],'reason':'Synthetic matching fixture','evidence':[{'type':'FACT','id':j['facts'][0]['id'],'quote':j['facts'][0]['value']}]}
+                        if scenario=='REVIEW': item['suggestion']={'goal':'Build a synthetic search demo','acceptance':'Document an evaluation fixture'}
+                        results.append({'candidateId':j['candidateId'],'jdSha256':j['jdSha256'],'findings':[item]})
+                    json.dump({'results':results},open(b['resultPath'],'w'))
                 elif kind=='MATERIAL_PREPARE':
                     json.dump({'results':[{'candidateId':j['candidateId'],'resumeId':j['target']['resumeId'],'transformation':'ORIGINAL'} for j in b['candidates']]},open(b['resultPath'],'w'))
                 elif kind=='JOBSDB_SINGLE_APPLY':
@@ -160,14 +168,18 @@ class WorkbenchCycleContractHttpTest {
                         report('NEEDS_INPUT'); sys.exit(0)
                     common={'jobId':t['platformJobId'],'attemptId':t['id'],'conversationId':context['conversationId'],'proof':'Synthetic fresh history only'}
                     if scenario=='MISBOUND_RECEIPT': common['attemptId']='another-attempt'
-                    for action in ('CONTACT','SEND_CV'):
+                    for action in (('CONTACT',) if t['channel']=='BOSS' else ('CONTACT','SEND_CV')):
                         ack=report('SUBMITTING',action)
                         claim=ack['outboundClaim' if action=='CONTACT' else 'cvClaim']
                         assert ack['id']==t['id'] and ack['attemptId']==t['id'] and ack['state']=='UNKNOWN' and claim
                         with (root/'effects').open('a') as log:
                             log.write(json.dumps({'taskId':t['id'],'attemptId':t['id'],'action':action,'claimId':claim})+'\\n')
                         if action=='CONTACT':
-                            report('CONTACTED',proof=dict(common,messageId='text',initialMessageSha256=s['initialMessageSha256']))
+                            if t['channel']=='BOSS' and scenario!='UNKNOWN':
+                                approval=t['bossMessageApproval']
+                                report('CONTACTED',proof=dict(common,messageId='text',initialMessageSha256=approval['messageSha256']))
+                            elif t['channel']=='OFFERTODAY':
+                                report('CONTACTED',proof=dict(common,messageId='text',initialMessageSha256=s['initialMessageSha256']))
                             if (root/'hold').exists():
                                 (root/'held').write_text(t['id'])
                                 while not (root/'release').exists(): time.sleep(0.02)
@@ -176,6 +188,97 @@ class WorkbenchCycleContractHttpTest {
                 """.formatted(json.writeValueAsString(OFFER_URL), json.writeValueAsString(JD),
                         json.writeValueAsString(Path.of("src/test/resources/jobsdb").toAbsolutePath().toString()), json.writeValueAsString(JD)));
         return List.of("python3", script.toString());
+    }
+
+    @Test void bossReviewKeepsTheReasonAndSuggestionWithoutPreparingOrDispatching() throws Exception {
+        Files.writeString(root.resolve("scenario"), "REVIEW");
+        var prefix = fake(); var service = service("BOSS", prefix);
+        var callbackHttp = new AtomicReference<MockMvc>(); var callback = callback(callbackHttp);
+        try (var runner = runner(service, prefix, callback)) {
+            var http = http(service, runner); callbackHttp.set(http);
+            post(http, "/cycles", setup(http, "BOSS")); idle(runner);
+            var state = state(http);
+            var cycle = state.at("/workflow/cycles/0");
+            var entry = cycle.at("/entries/0");
+            assertEquals("COMPLETED", cycle.path("status").asText());
+            assertEquals("REVIEW", entry.path("status").asText());
+            assertTrue(entry.path("decisionReasons").toString().contains("Synthetic matching fixture"));
+            assertEquals("Build a synthetic search demo", entry.at("/suggestions/0/goal").asText());
+            assertEquals("Document an evaluation fixture", entry.at("/suggestions/0/acceptance").asText());
+            assertTrue(state.at("/preparations/packages").isEmpty());
+            assertTrue(state.at("/scope/authorizations").valueStream().noneMatch(a -> a.at("/request/action").asText().equals("PREPARE")));
+            assertTrue(state.path("tasks").isEmpty());
+            assertEquals(0, state.at("/scope/usage/outbound").asInt());
+            assertFalse(Files.exists(root.resolve("effects")));
+        } finally { callback.stop(0); }
+    }
+
+    @Test void bossBlankGreetingStopsBeforeLaunchAndExplicitResumeUsesTheSameTask() throws Exception {
+        var greeting = new AtomicReference<>(" \n\t");
+        var prefix = fake();
+        var service = new WorkbenchService(root.resolve("state"), root.resolve("empty-ledger"), json,
+                null, java.util.Map.of("BOSS", prefix), null, greeting::get);
+        var callbackHttp = new AtomicReference<MockMvc>(); var callback = callback(callbackHttp);
+        try (var runner = runner(service, prefix, callback)) {
+            var http = http(service, runner); callbackHttp.set(http);
+            var cycle = post(http, "/cycles", setup(http, "BOSS")); idle(runner);
+            var blocked = state(http);
+            var task = blocked.at("/tasks/0");
+            assertEquals("NEEDS_INPUT", task.path("state").asText());
+            assertEquals("NEEDS_INPUT", blocked.at("/workflow/cycles/0/entries/0/status").asText());
+            assertTrue(blocked.at("/workflow/cycles/0/entries/0/reason").asText().contains("sayHi"));
+            assertTrue(task.path("autoApply").asBoolean());
+            assertFalse(task.has("bossMessageApproval"));
+            assertFalse(task.has("executionResourceId"));
+            assertFalse(task.has("outboundClaim"));
+            assertFalse(task.has("claimedAttemptId"));
+            assertEquals(0, blocked.at("/scope/usage/outbound").asInt());
+            assertFalse(Files.exists(root.resolve("effects")));
+
+            greeting.set(BOSS_GREETING);
+            post(http, "/cycles/" + cycle.path("id").asText() + "/resume", json.createObjectNode().put("scopeVersion", 1)); idle(runner);
+            var resumed = state(http);
+            assertOneAttemptAndClaimPerStage(resumed, "CONTACTED");
+            assertEquals(task.path("id"), resumed.at("/tasks/0/id"));
+            assertEquals("COMPLETED", resumed.at("/workflow/cycles/0/status").asText());
+        } finally { callback.stop(0); }
+    }
+
+    @Test void bossResumeRejectsChangedGreetingAndReusesTheOriginalApprovalWithTheSameBinding() throws Exception {
+        var greeting = new AtomicReference<>(BOSS_GREETING);
+        var prefix = fake();
+        var service = new WorkbenchService(root.resolve("state"), root.resolve("empty-ledger"), json,
+                null, java.util.Map.of("BOSS", prefix), null, greeting::get);
+        var callbackHttp = new AtomicReference<MockMvc>(); var callback = callback(callbackHttp);
+        try (var runner = runner(service, prefix, callback)) {
+            var http = http(service, runner); callbackHttp.set(http);
+            Files.writeString(root.resolve("scenario"), "VERIFY");
+            var cycle = post(http, "/cycles", setup(http, "BOSS")); idle(runner);
+            var resume = "/cycles/" + cycle.path("id").asText() + "/resume";
+            var request = json.createObjectNode().put("scopeVersion", 1);
+            var initial = state(http).at("/tasks/0");
+            var approval = initial.path("bossMessageApproval");
+            assertEquals("NEEDS_INPUT", initial.path("state").asText());
+            assertEquals(1, initial.path("bossMessageApprovals").size());
+
+            greeting.set(BOSS_GREETING + " ");
+            Files.delete(root.resolve("scenario"));
+            post(http, resume, request); idle(runner);
+            var blocked = state(http);
+            assertEquals("NEEDS_INPUT", blocked.at("/tasks/0/state").asText());
+            assertTrue(blocked.at("/workflow/cycles/0/entries/0/reason").asText().contains("招呼语已变化"));
+            assertEquals(approval, blocked.at("/tasks/0/bossMessageApproval"));
+            assertEquals(1, blocked.at("/tasks/0/bossMessageApprovals").size());
+            assertFalse(blocked.at("/tasks/0").has("outboundClaim"));
+            assertFalse(Files.exists(root.resolve("effects")));
+
+            greeting.set(BOSS_GREETING);
+            post(http, resume, request); idle(runner);
+            var resumed = state(http);
+            assertOneAttemptAndClaimPerStage(resumed, "CONTACTED");
+            assertEquals(initial.path("id"), resumed.at("/tasks/0/id"));
+            assertEquals(approval, resumed.at("/tasks/0/bossMessageApproval"));
+        } finally { callback.stop(0); }
     }
     HttpServer callback(AtomicReference<MockMvc> http) throws Exception {
         var server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
@@ -202,11 +305,43 @@ class WorkbenchCycleContractHttpTest {
         assertEquals(task.path("id"), task.path("attemptId"));
         assertEquals(task.path("id"), state.at("/workflow/cycles/0/entries/0/taskId"));
         assertEquals("SCOPE_POLICY", task.path("approvalSource").asText());
+        if (task.path("channel").asText().equals("BOSS")) {
+            assertTrue(task.path("autoApply").asBoolean(), task::toPrettyString);
+            var approval = task.path("bossMessageApproval");
+            assertEquals("AUTO_POLICY", approval.path("source").asText());
+            assertEquals("AUTO_CONTACT", approval.path("decision").asText());
+            assertEquals(BOSS_GREETING, approval.path("message").asText());
+            assertEquals(WorkbenchService.hash(BOSS_GREETING.getBytes(StandardCharsets.UTF_8)), approval.path("messageSha256").asText());
+            assertTrue(approval.path("materialsSha256").asText().matches("[0-9a-f]{64}"));
+            assertEquals(1, task.path("bossMessageApprovals").size());
+            assertEquals("AUTO_POLICY", task.path("events").valueStream()
+                    .filter(e -> e.path("type").asText().equals("MESSAGE_APPROVED")).findFirst().orElseThrow().path("source").asText());
+        } else assertFalse(task.has("autoApply"));
         assertEquals(expectedState, task.path("state").asText(), task::toPrettyString);
         assertFalse(task.path("events").toString().contains("用户批准此岗位"));
         assertEquals(state.at("/resumes/0/sha256"), task.at("/snapshot/resume/sha256"));
         assertTrue(state.path("jobsdbAttempts").isEmpty(), "No second attempt owner");
         var effects = Files.readAllLines(root.resolve("effects"));
+        if (task.path("channel").asText().equals("BOSS")) {
+            assertEquals(1, state.at("/scope/usage/outbound").asInt());
+            assertEquals(1, effects.size(), "Exactly one CONTACT");
+            var effect = json.readTree(effects.getFirst());
+            assertEquals(task.path("id"), effect.path("taskId"));
+            assertEquals(task.path("attemptId"), effect.path("attemptId"));
+            assertEquals("CONTACT", effect.path("action").asText());
+            assertFalse(effect.path("claimId").asText().isEmpty());
+            assertEquals(task.path("outboundClaim"), effect.path("claimId"));
+            assertEquals(expectedState.equals("CONTACTED"), task.has("contactReceipt"));
+            if (task.has("contactReceipt")) {
+                assertEquals(task.path("attemptId"), task.at("/contactReceipt/attemptId"));
+                assertEquals(task.path("platformJobId"), task.at("/contactReceipt/jobId"));
+                assertEquals(task.at("/bossMessageApproval/messageSha256"), task.at("/contactReceipt/initialMessageSha256"));
+            }
+            assertFalse(task.has("cvClaim"));
+            assertFalse(task.has("cvReceipt"));
+            assertFalse(task.has("receipt"));
+            return;
+        }
         if (task.path("channel").asText().equals("JOBSDB")) {
             assertEquals(1, state.at("/scope/usage/outbound").asInt());
             assertEquals(1, effects.size(), "Exactly one APPLY under the original native claim");
@@ -254,7 +389,7 @@ class WorkbenchCycleContractHttpTest {
             var http = http(service, runner); callbackHttp.set(http);
             post(http, "/cycles", setup(http, channel, channel.equals("JOBSDB") ? answerBank() : null)); idle(runner);
             var state = state(http);
-            assertOneAttemptAndClaimPerStage(state, "SUBMITTED");
+            assertOneAttemptAndClaimPerStage(state, channel.equals("BOSS") ? "CONTACTED" : "SUBMITTED");
             assertEquals(channel, state.at("/tasks/0/channel").asText());
             assertEquals("COMPLETED", state.at("/workflow/cycles/0/status").asText());
             assertEquals(1, state.at("/scope/authorizations").findValues("executionResourceId").stream().distinct().count());
@@ -564,7 +699,7 @@ class WorkbenchCycleContractHttpTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"JOBSDB,SUBMITTED", "BOSS,SUBMITTED", "OFFERTODAY,SUBMITTED", "JOBSDB,UNKNOWN", "BOSS,UNKNOWN", "OFFERTODAY,UNKNOWN"})
+    @CsvSource({"JOBSDB,SUBMITTED", "BOSS,CONTACTED", "OFFERTODAY,SUBMITTED", "JOBSDB,UNKNOWN", "BOSS,UNKNOWN", "OFFERTODAY,UNKNOWN"})
     void concurrentStartsAndAliasCyclesNeverReplayStagesEvenAfterRestart(String channel, String outcome) throws Exception {
         Files.writeString(root.resolve("scenario"), outcome); Files.writeString(root.resolve("hold"), "hold after first dispatch");
         var prefix = fake(); var service = service(channel, prefix);
@@ -600,9 +735,18 @@ class WorkbenchCycleContractHttpTest {
             assertOneAttemptAndClaimPerStage(state(http), outcome);
             http.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/workbench/tasks/" + taskId + "/start"))
                     .andExpect(status().isConflict());
+            if (channel.equals("BOSS")) {
+                var scope = ((ObjectNode) state(http).at("/scope/current")).deepCopy().put("expectedVersion", 1);
+                assertEquals(2, post(http, "/scope", scope).path("version").asInt());
+                input.put("scopeVersion", 2);
+            }
             post(http, "/cycles", input); idle(runner);
             var state = state(http); assertOneAttemptAndClaimPerStage(state, outcome);
             assertEquals(taskId, state.at("/workflow/cycles/2/entries/0/taskId").asText());
+            if (channel.equals("BOSS")) {
+                assertEquals(1, state.at("/tasks/0/scopeVersion").asInt());
+                assertEquals(outcome, state.at("/workflow/cycles/2/entries/0/status").asText());
+            }
         } finally { callback.stop(0); }
     }
 
@@ -619,11 +763,16 @@ class WorkbenchCycleContractHttpTest {
             assertFalse(Files.exists(root.resolve("effects")), state::toPrettyString);
             assertEquals(0, state.at("/scope/usage/outbound").asInt());
             assertEquals(0, state.at("/platforms/jobsdbHistory").size());
-            assertEquals("EXCEPTION", state.at("/workflow/cycles/0/status").asText());
+            boolean bossSkip = channel.equals("BOSS") && scenario.equals("MISMATCH");
+            assertEquals(bossSkip ? "COMPLETED" : "EXCEPTION", state.at("/workflow/cycles/0/status").asText());
             if (scenario.equals("MISMATCH")) {
                 assertEquals("MISMATCH", state.at("/candidates/jobs/0/analysis/verdict").asText());
                 assertTrue(state.path("tasks").isEmpty());
-                assertEquals("MATERIAL_EXCEPTION", state.at("/preparations/packages/0/status").asText());
+                if (bossSkip) {
+                    assertEquals("SKIP", state.at("/workflow/cycles/0/entries/0/status").asText());
+                    assertEquals("Synthetic matching fixture", state.at("/workflow/cycles/0/entries/0/decisionReasons/0").asText());
+                    assertTrue(state.at("/preparations/packages").isEmpty());
+                } else assertEquals("MATERIAL_EXCEPTION", state.at("/preparations/packages/0/status").asText());
             } else {
                 assertEquals(1, state.path("tasks").size());
                 assertEquals("NEEDS_INPUT", state.at("/tasks/0/state").asText());

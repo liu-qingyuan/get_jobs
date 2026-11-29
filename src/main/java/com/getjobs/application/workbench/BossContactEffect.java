@@ -54,16 +54,22 @@ final class BossContactEffect implements BossSingleJobEffect {
             progress(emit, "执行器已停止；未开始 Boss 首击");
             return;
         }
-        var task = (ObjectNode) bundle.path("task");
+        var launched = (ObjectNode) bundle.path("task");
+        boolean automatic = launched.path("autoApply").asBoolean();
+        String taskId = launched.path("id").asText();
+        var task = automatic ? workbench.bossMessages.autoApprove(taskId) : launched;
         String canonical = canonical(task);
         String jobId = task.path("platformJobId").asText();
         String company = task.path("company").asText();
         String title = task.path("title").asText();
         String description = task.path("description").asText();
         String resumePath = bundle.path("resumePath").asText();
-        // The frozen body comes ONLY from the operator's exact approval. Re-verify task, attempt,
+        // The frozen body comes from an exact approval. Re-verify task, attempt,
         // canonical job, JD, resume/facts hashes and the UTF-8 message bytes before any page work.
         var approved = workbench.bossMessages.requireCurrent(task);
+        if (automatic) WorkbenchService.require(launched.path("attemptId").equals(task.path("attemptId"))
+                        && (!launched.has("bossMessageApproval") || launched.path("bossMessageApproval").equals(approved)),
+                "Boss 自动首联的 attempt 或核准已变化；不点击");
         String message = approved.path("message").asText();
         String initialMessageSha256 = approved.path("messageSha256").asText();
         String resumeSha256 = approved.path("resumeSha256").asText();
@@ -116,7 +122,12 @@ final class BossContactEffect implements BossSingleJobEffect {
             WorkbenchService.require(!stopped.getAsBoolean(), "执行器已停止；不进入 claim、不点击");
             // Re-read the exact approval immediately before the stage claim. A changed JD/material/
             // body must stop before ReviewedApplication's one click fence.
-            workbench.bossMessages.requireCurrent(task);
+            if (automatic) {
+                var current = workbench.store.read(c -> workbench.store.get(c, "task", taskId));
+                WorkbenchService.require(current.path("state").asText().equals("RUNNING")
+                                && workbench.bossMessages.requireCurrentAutomatic(current).equals(approved),
+                        "Boss 自动首联当前核准已变化或任务已结束；不点击");
+            } else workbench.bossMessages.requireCurrent(task);
             // Budget/stage authorization only. The click fence is the ReviewedApplication claim,
             // which Boss.firstContact persists after this gate returns.
             String account = account(page);

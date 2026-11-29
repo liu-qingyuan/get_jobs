@@ -1,5 +1,6 @@
 package com.getjobs.application.workbench;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.getjobs.worker.boss.BossCandidateReader;
@@ -16,6 +17,7 @@ import java.util.Map;
 import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /** Local profile/resume/task invariants; never drives a browser or calls a model. */
 public final class WorkbenchService {
@@ -54,6 +56,12 @@ public final class WorkbenchService {
     // logic below remains real.
     WorkbenchService(Path root, Path jobsdb, ObjectMapper json, Path projectsRoot,
             Map<String, List<String>> platformEffects, WorkbenchBossMessage.Drafter bossDrafter) {
+        this(root, jobsdb, json, projectsRoot, platformEffects, bossDrafter, () -> "");
+    }
+
+    WorkbenchService(Path root, Path jobsdb, ObjectMapper json, Path projectsRoot,
+            Map<String, List<String>> platformEffects, WorkbenchBossMessage.Drafter bossDrafter,
+            Supplier<String> bossSayHi) {
         var effects = new java.util.HashMap<String, List<String>>();
         platformEffects.forEach((channel, command) -> {
             require(Set.of("BOSS", "JOBSDB", "OFFERTODAY").contains(channel) && !command.isEmpty()
@@ -75,7 +83,7 @@ public final class WorkbenchService {
         this.projects = new WorkbenchProjects(this, projectsRoot);
         this.verification = new WorkbenchVerification(this);
         this.chat = new ChatDelivery(this);
-        this.bossMessages = new WorkbenchBossMessage(this, bossDrafter);
+        this.bossMessages = new WorkbenchBossMessage(this, bossDrafter, bossSayHi);
     }
 
     List<String> effectCommand(String channel, List<String> configured) { return platformEffects.getOrDefault(channel, configured); }
@@ -358,6 +366,8 @@ public final class WorkbenchService {
         ObjectNode task = priorId.isEmpty() ? findPolicyTask(c, record.path("target").path("url").asText(), record.path("scopeVersion").asInt()) : store.get(c, "task", priorId);
         if (task != null) {
             require(Set.of("APPROVED", "FAILED", "NEEDS_INPUT").contains(task.path("state").asText()) && !task.has("outboundClaim"), "只能恢复已知未外发候选，UNKNOWN 不能重投");
+            if (task.path("channel").asText().equals("BOSS"))
+                require(!startedBossContact(task), "Boss 已有联系尝试，不能恢复外发");
         } else {
             task = ((ObjectNode) record.path("target")).deepCopy().put("id", id()).put("kind", "APPLICATION").put("createdAt", now());
             task.putArray("events");
@@ -405,15 +415,39 @@ public final class WorkbenchService {
         var decision = preparation.check(c, record, action, task.path("id").asText());
         require(decision.path("allowed").asBoolean(), decision.path("reasons").toString());
         append(task, "POLICY_APPROVED", "当前范围与可证实材料策略核准；不是逐岗人审", "", "SCOPE_POLICY");
+        if (!config.path("cycleId").asText().isBlank() && task.hasNonNull("packageId") && task.path("channel").asText().equals("BOSS")) {
+            task.put("autoApply", true);
+            try {
+                bossMessages.autoApprove(c, task);
+            } catch (WorkbenchException e) {
+                task.put("state", "NEEDS_INPUT");
+                append(task, "NEEDS_INPUT", e.getMessage(), "", "AUTO_POLICY");
+            }
+        }
         store.save(c, "task", task);
         return publicTask(task);
     }
 
     ObjectNode findPolicyTask(Connection c, String url, int scopeVersion) throws Exception {
-        for (var row : store.list(c, "task"))
-            if (row.has("packageId") && targetKey(row.path("url").asText()).equals(targetKey(url))
-                    && row.path("scopeVersion").asInt(-1) == scopeVersion) return (ObjectNode) row;
-        return null;
+        String target = targetKey(url);
+        boolean boss = BossCandidateReader.isHost(url);
+        ObjectNode current = null;
+        for (var row : store.list(c, "task")) {
+            boolean started = boss && row.path("kind").asText().equals("APPLICATION") && startedBossContact(row);
+            if (!started && !row.has("packageId")) continue;
+            if (!targetKey(row.path("url").asText()).equals(target)) continue;
+            if (started) return (ObjectNode) row;
+            if (row.has("packageId") && row.path("scopeVersion").asInt(-1) == scopeVersion) {
+                if (!boss) return (ObjectNode) row;
+                if (current == null) current = (ObjectNode) row;
+            }
+        }
+        return current;
+    }
+
+    static boolean startedBossContact(JsonNode task) {
+        return Set.of("RUNNING", "UNKNOWN", "SUBMITTED", "CONTACTED").contains(task.path("state").asText())
+                || task.has("outboundClaim") || task.has("contactReceipt") || task.has("claimedAttemptId");
     }
 
     ObjectNode jobsDbTask(ObjectNode input) {
@@ -502,7 +536,7 @@ public final class WorkbenchService {
         }
         for (var other : store.list(c, "task")) {
             if (!other.path("id").equals(task.path("id")) && other.path("kind").asText().equals("APPLICATION")
-                    && targetKey(other.path("url").asText()).equals(targetKey(task.path("url").asText())) && Set.of("RUNNING", "UNKNOWN", "SUBMITTED").contains(other.path("state").asText()))
+                    && targetKey(other.path("url").asText()).equals(targetKey(task.path("url").asText())) && Set.of("RUNNING", "UNKNOWN", "SUBMITTED", "CONTACTED").contains(other.path("state").asText()))
                 throw new WorkbenchException(409, "此岗位详情地址已有运行中、已提交或结果未知的任务，禁止重复申请；非标准参数区分的岗位需先人工核对规范链接");
         }
     }
@@ -648,7 +682,10 @@ public final class WorkbenchService {
                     var receipt = chat.contactReceipt(task, evidence);
                     task.set("contactReceipt", receipt);
                     // The chat outcome is Boss-specific; OfferToday still uses contact + CV receipts.
-                    if (task.path("channel").asText().equals("BOSS")) task.set("deliveryOutcome", chatOutcome(task));
+                    if (task.path("channel").asText().equals("BOSS")) {
+                        task.put("state", "CONTACTED");
+                        task.set("deliveryOutcome", chatOutcome(task));
+                    }
                     if (task.has("packageId")) scope.executionResult(c, task.path("outboundClaim").asText(), "CONTACTED", evidence);
                 }
                 case "CV_DELIVERED" -> {
@@ -877,7 +914,7 @@ public final class WorkbenchService {
                 .put("cvActuallyReceived", "not attempted");
     }
 
-    private void append(ObjectNode task, String type, String message, String evidence, String source) {
+    void append(ObjectNode task, String type, String message, String evidence, String source) {
         task.withArray("events").add(json.createObjectNode().put("id", id()).put("type", type).put("message", message)
                 .put("evidence", evidence).put("source", source).put("at", now()));
         task.put("updatedAt", now());
