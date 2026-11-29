@@ -1,4 +1,4 @@
-// #50 侧栏直达六个平台：静态导出 + Playwright，只拦截 /api/**，不连接真实后端或平台。
+// #59 六平台导航：Playwright 从静态导出和合成 API 加载页面，无需启动服务。
 //
 // 先构建：cd front && ./node_modules/.bin/next build
 // 运行：
@@ -6,20 +6,18 @@
 //
 // 合成数据只存在本测试进程内；页面本身不包含样例卡。
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { once } from 'node:events'
-import { setTimeout as delay } from 'node:timers/promises'
 
 assert(process.env.PLAYWRIGHT_MODULE, 'Set PLAYWRIGHT_MODULE to an installed playwright module')
 const { default: { chromium } } = await import(pathToFileURL(resolve(process.env.PLAYWRIGHT_MODULE)).href)
 
 const frontRoot = resolve('front')
 const outDir = join(frontRoot, 'out')
-for (const page of ['workbench.html', 'boss.html', 'liepin.html', '51job.html', 'zhilian.html', 'platforms.html'])
+for (const page of ['workbench', 'boss', 'liepin', '51job', 'zhilian', 'offertoday', 'jobsdb', 'platforms',
+  'boss/analysis', '51job/analysis', 'zhilian/analysis'].map(path => `${path}.html`))
   await readFile(join(outDir, page)).catch(() => {
     throw new Error(`missing static export ${join(outDir, page)}; run: cd front && ./node_modules/.bin/next build`)
   })
@@ -35,8 +33,8 @@ const SIDEBAR_HREFS = [
   '/liepin',
   '/51job',
   '/zhilian',
-  '/workbench?channel=OFFERTODAY',
-  '/workbench?channel=JOBSDB',
+  '/offertoday',
+  '/jobsdb',
 ]
 
 function canonical(channel) {
@@ -75,17 +73,13 @@ const cardsAll = [
   }),
 ]
 
-const CHANNEL_LABELS = {
-  OFFERTODAY: 'OfferToday HK', JOBSDB: 'JobsDB', BOSS: 'Boss',
-  LIEPIN: 'Liepin', JOB51: '51job', ZHILIAN: 'Zhilian',
-}
-
-/** 四个旧配置页：路径、目标渠道、侧栏入口、页面文案、该渠道是否有合成候选。 */
 const platformMounts = [
-  { path: '/boss', channel: 'BOSS', entry: 'boss', pageText: 'Boss直聘配置', hasCards: true },
-  { path: '/liepin', channel: 'LIEPIN', entry: 'liepin', pageText: '猎聘配置', hasCards: false },
-  { path: '/51job', channel: 'JOB51', entry: 'job51', pageText: '51job配置', hasCards: false },
-  { path: '/zhilian', channel: 'ZHILIAN', entry: 'zhilian', pageText: '智联招聘配置', hasCards: false },
+  { path: '/boss', channel: 'BOSS', entry: 'boss', heading: 'Boss直聘配置', cardId: 'c-boss', analysis: 'Boss 投递分析' },
+  { path: '/liepin', channel: 'LIEPIN', entry: 'liepin', heading: '猎聘配置', login: '猎聘' },
+  { path: '/51job', channel: 'JOB51', entry: 'job51', heading: '51job配置', login: '51job', analysis: '51job 投递分析' },
+  { path: '/zhilian', channel: 'ZHILIAN', entry: 'zhilian', heading: '智联招聘配置', login: '智联招聘', analysis: '智联 投递分析' },
+  { path: '/offertoday', channel: 'OFFERTODAY', entry: 'offertoday', heading: 'OfferToday', cardId: 'c-offer' },
+  { path: '/jobsdb', channel: 'JOBSDB', entry: 'jobsdb', heading: 'JobsDB', cardId: 'c-jobsdb' },
 ]
 
 /** 配置页挂载时的本地只读引导请求；返回合成响应，避免页面停在加载态。 */
@@ -95,8 +89,14 @@ const BOOTSTRAP_READS = new Map([
   ['/api/liepin/config', '{}'],
   ['/api/51job/config', '{}'],
   ['/api/zhilian/config', '{}'],
+  ['/api/workbench/jobsdb/login', '{"loginStatus":"IDLE","cliConfigured":false}'],
   ['/api/jobs/login-status/stream', 'event: connected\ndata: {}\n\n'],
 ])
+for (const { path } of platformMounts.filter(item => item.analysis)) {
+  BOOTSTRAP_READS.set(`/api${path}/list`, '{"items":[],"total":0}')
+  // 验证旧分析路由与选中态，使用无统计数据的场景。
+  BOOTSTRAP_READS.set(`/api${path}/stats`, 'null')
+}
 
 const mime = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -105,26 +105,7 @@ const mime = {
   '.woff2': 'font/woff2', '.png': 'image/png', '.webp': 'image/webp',
 }
 
-const staticServer = createServer(async (request, response) => {
-  const pathname = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname)
-  const clean = pathname.replace(/\/+$/, '') || '/index.html'
-  const candidates = clean === '/' ? [join(outDir, 'index.html')] : [
-    join(outDir, clean), join(outDir, `${clean}.html`), join(outDir, clean, 'index.html'),
-  ]
-  for (const file of candidates) {
-    try {
-      const body = await readFile(file)
-      response.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream' })
-      response.end(body)
-      return
-    } catch { /* try next mapping */ }
-  }
-  response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
-  response.end('not found')
-})
-staticServer.listen(0, '127.0.0.1')
-await once(staticServer, 'listening')
-const base = `http://127.0.0.1:${staticServer.address().port}`
+const base = 'http://127.0.0.1'
 const screenshots = await mkdtemp(join(tmpdir(), 'platform-entry-smoke-'))
 
 let browser
@@ -135,31 +116,33 @@ function records() {
 }
 
 async function openPage() {
+  browser = await chromium.launch({
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
+    args: process.env.PLAYWRIGHT_SINGLE_PROCESS === 'true' ? ['--single-process', '--in-process-gpu'] : [],
+  })
   const context = await browser.newContext({ viewport: { width: 1440, height: 1100 }, serviceWorkers: 'block' })
   const log = records()
   await context.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
     log.all.push(`${request.method()} ${url.pathname}${url.search}`)
+    const readOnly = ['GET', 'HEAD'].includes(request.method())
+    if (!readOnly) log.writes.push(`${request.method()} ${url.pathname}`)
     if (url.origin !== base) {
       log.external.push(url.href)
       return route.abort('blockedbyclient')
     }
+    if (!readOnly) return route.abort('blockedbyclient')
     if (url.pathname === '/api/health' || url.pathname === '/actuator/health')
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'UP' }) })
     if (url.pathname === '/api/workbench/review-cards') {
       log.reviewCards.push(url.search)
-      if (request.method() !== 'GET') {
-        log.writes.push(`${request.method()} ${url.pathname}`)
-        return route.fulfill({ status: 405, contentType: 'application/json', body: JSON.stringify({ error: '合成测试只允许只读' }) })
-      }
       const requested = canonical(url.searchParams.get('channel'))
       const cards = requested ? cardsAll.filter(item => item.channel === requested) : cardsAll
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ cards }) })
     }
     if (url.pathname === '/api/workbench/state') {
-      log.state.push(url.pathname)
-      // 与 PlatformNavigationDomTest 相同：本地状态接口 503，模拟未连接。
+      log.state.push(url.pathname + url.search)
       return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: '平台导航测试：API 未连接' }) })
     }
     if (BOOTSTRAP_READS.has(url.pathname)) {
@@ -173,15 +156,17 @@ async function openPage() {
     }
     if (url.pathname.startsWith('/api/')) {
       log.unexpected.push(`${request.method()} ${url.pathname}`)
-      if (request.method() !== 'GET') log.writes.push(`${request.method()} ${url.pathname}`)
       return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: `合成测试未提供 ${url.pathname}` }) })
     }
-    return route.continue()
+    const path = url.pathname.replace(/\/+$/, '') || '/index.html'
+    const file = resolve(outDir, `.${extname(path) ? path : `${path}.html`}`)
+    const body = file.startsWith(`${outDir}/`) ? await readFile(file).catch(() => null) : null
+    return body ? route.fulfill({ body, contentType: mime[extname(file)] }) : route.fulfill({ status: 404 })
   })
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  return { context, page, log, errors }
+  return { page, log, errors }
 }
 
 async function sidebarState(page) {
@@ -215,10 +200,6 @@ async function cardIds(page) {
 
 async function waitForCards(page, count) {
   await page.waitForFunction(expected => document.querySelectorAll('[data-review-card]').length === expected, count)
-}
-
-async function settle(page) {
-  await delay(1600) // 等侧栏 7 项错峰动画（最迟约 1.1s）、PageHeader / 卡片动画稳定后再截图
 }
 
 function assertLocalReadOnly(log, label, { allowState = false } = {}) {
@@ -256,137 +237,112 @@ const isChannel = (channel) => url => url.pathname === '/workbench' && url.searc
 const isReviewAll = url => url.pathname === '/workbench' && !url.searchParams.has('channel')
 
 try {
-  browser = await chromium.launch({ channel: 'chrome', headless: true })
-
-  // 1) /workbench：点侧栏 OfferToday / JobsDB 深链，再点“岗位审核”回到全部。
-  {
-    const { context, page, log, errors } = await openPage()
-    await page.goto(`${base}/workbench`)
+  for (const mount of platformMounts) {
+    const { page, log, errors } = await openPage()
+    await page.goto(base + '/workbench')
     await waitForCards(page, cardsAll.length)
-    await waitSidebar(page)
-    await settle(page)
     await assertSidebar(page, ['review'])
-    assert.equal(await page.locator('#review-channel').inputValue(), '')
-    assert.deepEqual(await cardIds(page), cardsAll.map(item => item.candidateId), '默认审核显示全部渠道')
-    await page.screenshot({ path: join(screenshots, 'workbench-review-all.png'), fullPage: true })
 
-    // OfferToday 深链
-    await page.locator('[data-sidebar-entry="offertoday"]').click()
-    await expectUrl(page, isChannel('OFFERTODAY'), '点 OfferToday 后网址应带渠道')
-    await waitForCards(page, 1)
+    await page.locator(`[data-sidebar-entry="${mount.entry}"]`).click()
+    await expectUrl(page, url => url.pathname === mount.path && !url.search, mount.path)
+    await page.getByRole('heading', { level: 1, name: mount.heading, exact: true }).waitFor()
+    await assertSidebar(page, [mount.entry])
+
+    const tabs = page.getByRole('tab')
+    assert.deepEqual(await tabs.allTextContents(), mount.login
+      ? ['平台配置', '投递分析']
+      : ['平台配置', '投递分析', '岗位审核', '执行审计'])
+    assert.equal(await tabs.first().getAttribute('aria-selected'), 'true')
+    if (mount.login) {
+      const login = page.getByRole('button', { name: `打开 ${mount.login} 登录浏览器`, exact: true })
+      await login.waitFor()
+      assert.equal(await login.isEnabled(), true)
+    } else {
+      const priorReads = log.reviewCards.length
+      await page.getByRole('tab', { name: '岗位审核', exact: true }).click()
+      await waitForCards(page, 1)
+      assert.deepEqual(await cardIds(page), [mount.cardId])
+      assert.equal(await page.locator('#review-channel').count(), 0)
+      await assertSidebar(page, [mount.entry])
+
+      // 浏览详情与筛选只使用本地卡片，显式刷新只重读同一渠道。
+      await page.locator(`[data-review-card="${mount.cardId}"]`).click()
+      await page.locator(`[data-review-detail="${mount.cardId}"]`).waitFor()
+      await page.locator('[data-review-filter="STRENGTHEN"]').click()
+      await page.getByRole('region', { name: '岗位审核筛选空态' }).waitFor()
+      await page.locator('[data-review-filter="ALL"]').click()
+      await waitForCards(page, 1)
+      assert.deepEqual(log.reviewCards.slice(priorReads), [`?channel=${mount.channel}`])
+      const refresh = page.waitForResponse(`${base}/api/workbench/review-cards?channel=${mount.channel}`)
+      await page.getByRole('button', { name: '刷新岗位卡', exact: true }).click()
+      assert.equal((await refresh).status(), 200)
+      await waitForCards(page, 1)
+      assert.deepEqual(log.reviewCards.slice(priorReads), Array(2).fill(`?channel=${mount.channel}`))
+    }
+
+    if (mount.login || mount.entry === 'boss') {
+      await page.getByRole('tab', { name: '平台配置', exact: true }).click()
+      const reviewLink = page.getByRole('link', { name: '查看该平台岗位', exact: true })
+      assert.equal(await reviewLink.count(), 1)
+      assert.equal(await reviewLink.getAttribute('href'), `/workbench?channel=${mount.channel}`)
+      await reviewLink.click()
+    } else {
+      await page.goto(base + `/workbench?channel=${mount.channel}`)
+    }
+    await expectUrl(page, isChannel(mount.channel), `旧 ${mount.channel} 审核深链`)
     await waitSidebar(page)
-    assert.deepEqual(await cardIds(page), ['c-offer'])
-    assert.equal(await page.locator('#review-channel').inputValue(), 'OFFERTODAY')
-    await assertSidebar(page, ['offertoday'])
-    const offerText = await page.locator('[data-review-card="c-offer"]').innerText()
-    assert.equal(offerText.includes('OfferToday HK'), true, '卡片渠道必须是 OfferToday')
-    assert.equal((await page.locator('[data-review-detail]').innerText()).includes('OfferToday HK'), true)
-    await settle(page)
-    await page.screenshot({ path: join(screenshots, 'workbench-channel-offertoday.png'), fullPage: true })
+    await assertSidebar(page, ['review'])
+    if (mount.cardId) {
+      await waitForCards(page, 1)
+      assert.deepEqual(await cardIds(page), [mount.cardId])
+    } else {
+      await page.getByRole('heading', { name: '该渠道暂无候选岗位', exact: true }).waitFor()
+      assert.deepEqual(await cardIds(page), [])
+      assert.equal(await page.locator('[data-review-detail]').count(), 0)
+    }
+    assert.equal(await page.locator('#review-channel').inputValue(), mount.channel)
+    assert.equal(log.reviewCards.at(-1), `?channel=${mount.channel}`)
 
-    // 刷新后网址、选中项与卡片渠道保持一致
-    await page.reload()
-    await waitForCards(page, 1)
-    await waitSidebar(page)
-    assert.equal(new URL(page.url()).searchParams.get('channel'), 'OFFERTODAY')
-    await assertSidebar(page, ['offertoday'])
-    assert.deepEqual(await cardIds(page), ['c-offer'])
+    if (mount.entry === 'offertoday' || mount.entry === 'jobsdb') {
+      await page.reload()
+      await waitForCards(page, 1)
+      await assertSidebar(page, ['review'])
+      assert.deepEqual(await cardIds(page), [mount.cardId])
+      assert.equal(await page.locator('#review-channel').inputValue(), mount.channel)
+    }
 
-    // JobsDB 深链
-    await page.locator('[data-sidebar-entry="jobsdb"]').click()
-    await expectUrl(page, isChannel('JOBSDB'), '点 JobsDB 后网址应带渠道')
-    await waitForCards(page, 1)
-    await waitSidebar(page)
-    assert.deepEqual(await cardIds(page), ['c-jobsdb'])
-    assert.equal(await page.locator('#review-channel').inputValue(), 'JOBSDB')
-    await assertSidebar(page, ['jobsdb'])
-    const jobsdbText = await page.locator('[data-review-card="c-jobsdb"]').innerText()
-    assert.equal(jobsdbText.includes('JobsDB'), true, '卡片渠道必须是 JobsDB')
-    await settle(page)
-    await page.screenshot({ path: join(screenshots, 'workbench-channel-jobsdb.png'), fullPage: true })
-
-    // 返回岗位审核（全部渠道）
     await page.locator('[data-sidebar-entry="review"]').click()
-    await expectUrl(page, isReviewAll, '点岗位审核应回到无渠道的审核页')
+    await expectUrl(page, isReviewAll, '侧栏岗位审核返回全部渠道')
     await waitForCards(page, cardsAll.length)
-    await waitSidebar(page)
     await assertSidebar(page, ['review'])
     assert.equal(await page.locator('#review-channel').inputValue(), '')
     assert.deepEqual(await cardIds(page), cardsAll.map(item => item.candidateId))
-    await settle(page)
-    await page.screenshot({ path: join(screenshots, 'workbench-review-back.png'), fullPage: true })
 
-    // 页内渠道下拉同样要同步网址与侧栏选中态（history.replaceState 与 useSearchParams 对齐）。
-    await page.locator('#review-channel').selectOption('OFFERTODAY')
-    await expectUrl(page, isChannel('OFFERTODAY'), '页内切换渠道后网址应更新')
-    await waitForCards(page, 1)
-    await waitSidebar(page)
-    await assertSidebar(page, ['offertoday'])
-    await page.locator('[data-sidebar-entry="review"]').click()
-    await expectUrl(page, isReviewAll, '页内切换后再点岗位审核应回到全部渠道')
-    await waitForCards(page, cardsAll.length)
-    await waitSidebar(page)
-    await assertSidebar(page, ['review'])
-
-    assertLocalReadOnly(log, '侧栏渠道深链')
-    assert.equal(log.state.length, 0, '审核期间 /state 必须为零')
-    for (const search of log.reviewCards)
-      assert.equal(search === '' || /^\?channel=(OFFERTODAY|JOBSDB)$/.test(search), true, `审核只按渠道读取：${search}`)
-    assert.deepEqual(errors, [])
-    recordNetwork('sidebar-review-deep-links', log)
-    await context.close()
-  }
-
-  // 2) 四个配置页：各自只有一个“查看该平台岗位”，落地页显示当前渠道与空态。
-  for (const mount of platformMounts) {
-    const { context, page, log, errors } = await openPage()
-    await page.goto(base + mount.path)
-    await page.getByRole('heading', { level: 1, name: mount.pageText, exact: true }).waitFor()
-    await waitSidebar(page)
-    await assertSidebar(page, [mount.entry])
-
-    const reviewLink = page.getByRole('link', { name: '查看该平台岗位', exact: true })
-    assert.equal(await reviewLink.count(), 1, `${mount.path} 只能有一个“查看该平台岗位”链接`)
-    assert.equal(await reviewLink.getAttribute('href'), `/workbench?channel=${mount.channel}`)
-    await settle(page)
-    await page.screenshot({ path: join(screenshots, `platform-${mount.entry}.png`), fullPage: true })
-
-    await reviewLink.click()
-    await expectUrl(page, isChannel(mount.channel), `${mount.path} 应落到对应渠道审核页`)
-    await waitSidebar(page)
-    await assertSidebar(page, ['review'])
-    assert.equal(await page.locator('#review-channel').inputValue(), mount.channel)
-
-    if (mount.hasCards) {
+    if (mount.entry === 'offertoday') {
+      await page.locator('#review-channel').selectOption('OFFERTODAY')
+      await expectUrl(page, isChannel('OFFERTODAY'), '页内切换渠道后网址应更新')
       await waitForCards(page, 1)
-      assert.deepEqual(await cardIds(page), ['c-boss'], `${mount.path} 只显示当前渠道候选`)
-      const text = await page.locator('[data-review-detail]').innerText()
-      assert.equal(text.includes('Boss'), true, '详情必须显示当前平台渠道')
-      assert.equal(text.includes('Synthetic Offer'), false, '不得混入其他平台岗位')
-    } else {
-      // 该渠道无候选：仍显示当前平台渠道和空态，不混入其他平台卡。
-      await page.getByText('该渠道暂无候选岗位', { exact: false }).first().waitFor()
-      assert.equal(await page.locator('[data-review-card]').count(), 0, '空态不得显示其他平台候选')
-      assert.equal(await page.locator('[data-review-detail]').count(), 0, '空态不得显示其他岗位详情')
-      assert.equal(await page.locator('#review-channel').inputValue(), mount.channel, '空态仍显示当前平台')
-      const emptyText = await page.locator('body').innerText()
-      for (const other of ['Synthetic Offer', 'Synthetic JobsDB', 'Synthetic Boss'])
-        assert.equal(emptyText.includes(other), false, `空态不得混入其他平台岗位：${other}`)
-      assert.equal(emptyText.includes(CHANNEL_LABELS[mount.channel]), true, '空态必须显示当前平台渠道')
+      assert.deepEqual(await cardIds(page), ['c-offer'])
+      await assertSidebar(page, ['review'])
     }
-    await settle(page)
-    await page.screenshot({ path: join(screenshots, `review-${mount.entry}.png`), fullPage: true })
 
-    assertLocalReadOnly(log, `${mount.path} → 审核`)
-    assert.equal(log.state.length, 0, `${mount.path} 落地审核后不得请求 /state`)
+    if (mount.analysis) {
+      const response = await page.goto(base + mount.path + '/analysis')
+      assert.equal(response.status(), 200)
+      await page.getByRole('heading', { name: mount.analysis, exact: true }).waitFor()
+      await waitSidebar(page)
+      await assertSidebar(page, [mount.entry])
+    }
+
+    await browser.close()
+    assertLocalReadOnly(log, `${mount.path} 与旧深链`)
     assert.deepEqual(errors, [])
-    recordNetwork(`platform-${mount.entry}-entry`, log)
-    await context.close()
+    recordNetwork(mount.entry, log)
   }
 
   // 3) 旧书签 /platforms：状态接口 503 时静态表与“未连接”仍可见，侧栏不再链接它。
   {
-    const { context, page, log, errors } = await openPage()
+    const { page, log, errors } = await openPage()
     await page.goto(`${base}/platforms`)
     const table = page.locator('table[data-testid="platform-navigation"]')
     await table.waitFor()
@@ -401,34 +357,23 @@ try {
 
     await waitSidebar(page)
     await assertSidebar(page, [])
-    assert.equal(log.state.length > 0, true, '兼容页可继续自己的运行时状态读取')
-    assertLocalReadOnly(log, '/platforms 断网', { allowState: true })
-    await settle(page)
+    for (const { path, entry } of platformMounts)
+      assert.equal(await table.locator(`tr[data-platform-row="${entry}"] a[href="${path}"]`).count(), 1)
+    assert.deepEqual(log.state, ['/api/workbench/state?refreshMatching=false'])
     await page.screenshot({ path: join(screenshots, 'platforms-503.png'), fullPage: true })
+    await browser.close()
+    assertLocalReadOnly(log, '/platforms 状态不可用', { allowState: true })
     assert.deepEqual(errors, [])
     recordNetwork('platforms-legacy-503', log)
-    await context.close()
   }
 
   const networkPath = join(screenshots, 'platform-entry-network.json')
   await writeFile(networkPath, JSON.stringify(networkLog, null, 2))
   console.log(JSON.stringify({
     network: networkPath,
-    screenshots: [
-      join(screenshots, 'workbench-review-all.png'),
-      join(screenshots, 'workbench-channel-offertoday.png'),
-      join(screenshots, 'workbench-channel-jobsdb.png'),
-      join(screenshots, 'workbench-review-back.png'),
-      join(screenshots, 'platform-boss.png'),
-      join(screenshots, 'review-boss.png'),
-      join(screenshots, 'review-liepin.png'),
-      join(screenshots, 'review-job51.png'),
-      join(screenshots, 'review-zhilian.png'),
-      join(screenshots, 'platforms-503.png'),
-    ],
-    checks: '7 sibling entries each once / no 平台导航 / OfferToday+JobsDB deep links keep url-sidebar-cards consistent after refresh / 4 config pages single 查看该平台岗位 link → own channel + empty state / /platforms 503 static table / zero external, zero writes, zero platform actions, zero /state while reviewing',
+    screenshot: join(screenshots, 'platforms-503.png'),
+    checks: '六平台侧栏、选中态、两段及四段页面、旧审核和分析深链、/platforms 503、零外部请求及写请求、审核零 /state',
   }, null, 2))
 } finally {
   if (browser) await browser.close()
-  staticServer.close()
 }

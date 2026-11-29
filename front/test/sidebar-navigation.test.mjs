@@ -22,12 +22,6 @@ function check(name, fn) {
   fn()
   passed.push(name)
 }
-function entryById(entries, id) {
-  const found = entries.filter(item => item.id === id)
-  assert.equal(found.length, 1, `${id} 必须且只能出现一次`)
-  return found[0]
-}
-
 check('岗位审核与六个平台各一次、同级，顺序固定', () => {
   const entries = sidebarEntries()
   assert.equal(entries.length, 7)
@@ -45,7 +39,7 @@ check('侧栏不再有平台导航、手工任务、claim 或账本入口', () =
     assert.equal(copy.includes(banned), false, `侧栏不得包含：${banned}`)
 })
 
-check('每个入口 href 正确，OfferToday/JobsDB 走渠道深链', () => {
+check('全局审核与六个独立平台页各有对应入口', () => {
   const entries = sidebarEntries()
   assert.deepEqual(
     Object.fromEntries(entries.map(item => [item.id, item.href])),
@@ -55,51 +49,35 @@ check('每个入口 href 正确，OfferToday/JobsDB 走渠道深链', () => {
       liepin: '/liepin',
       job51: '/51job',
       zhilian: '/zhilian',
-      offertoday: '/workbench?channel=OFFERTODAY',
-      jobsdb: '/workbench?channel=JOBSDB',
+      offertoday: '/offertoday',
+      jobsdb: '/jobsdb',
     },
   )
   for (const item of entries) assert.equal(item.href.startsWith('/'), true, `${item.id} 必须是站内入口`)
 })
 
-check('未带 channel 的 /workbench 选中岗位审核，四个配置页各自选中', () => {
-  const entries = sidebarEntries()
-  for (const channel of [undefined, null, '', 'OFFICIAL'])
-    assert.equal(activeSidebarEntryId('/workbench', channel), 'review', `channel=${channel} 应选中岗位审核`)
-  assert.equal(activeSidebarEntryId('/boss', ''), 'boss')
-  assert.equal(activeSidebarEntryId('/liepin', ''), 'liepin')
-  assert.equal(activeSidebarEntryId('/51job', ''), 'job51')
-  assert.equal(activeSidebarEntryId('/zhilian', ''), 'zhilian')
-  assert.equal(activeSidebarEntryId('/platforms', ''), null, '兼容页不应高亮任何侧栏项')
-  for (const item of entries) assert.equal(typeof isSidebarEntryActive(item, '/workbench', ''), 'boolean')
+check('全局审核和六个平台页各自选中，兼容页无选中项', () => {
+  for (const { id, href } of sidebarEntries()) {
+    assert.equal(activeSidebarEntryId(href), id)
+    assert.deepEqual(sidebarEntries().filter(item => isSidebarEntryActive(item, href)).map(item => item.id), [id])
+  }
+  assert.equal(activeSidebarEntryId('/platforms'), null)
 })
 
-check('OfferToday/JobsDB 深链只选中对应平台项，岗位审核不再选中', () => {
-  for (const channel of ['OFFERTODAY', 'offertoday', ' offertoday ']) {
-    assert.equal(activeSidebarEntryId('/workbench', channel), 'offertoday')
-    assert.equal(isSidebarEntryActive(entryById(sidebarEntries(), 'review'), '/workbench', channel), false)
-    assert.equal(isSidebarEntryActive(entryById(sidebarEntries(), 'jobsdb'), '/workbench', channel), false)
-  }
-  for (const channel of ['JOBSDB', 'jobsdb']) {
-    assert.equal(activeSidebarEntryId('/workbench', channel), 'jobsdb')
-    assert.equal(isSidebarEntryActive(entryById(sidebarEntries(), 'review'), '/workbench', channel), false)
-    assert.equal(isSidebarEntryActive(entryById(sidebarEntries(), 'offertoday'), '/workbench', channel), false)
+check('旧渠道审核深链统一选中岗位审核', () => {
+  for (const channel of ['BOSS', 'LIEPIN', 'JOB51', '51JOB', 'ZHILIAN', 'OFFERTODAY', 'JOBSDB', 'OFFICIAL']) {
+    const href = `/workbench?channel=${channel}`
+    assert.equal(activeSidebarEntryId(href), 'review')
+    assert.deepEqual(sidebarEntries().filter(item => isSidebarEntryActive(item, href)).map(item => item.id), ['review'])
   }
 })
 
-check('BOSS/LIEPIN/JOB51/ZHILIAN 审核深链选中岗位审核，不高亮配置页入口', () => {
-  for (const channel of ['BOSS', 'LIEPIN', 'JOB51', '51JOB', 'ZHILIAN']) {
-    assert.equal(activeSidebarEntryId('/workbench', channel), 'review', `channel=${channel} 应选中岗位审核`)
-    for (const id of ['boss', 'liepin', 'job51', 'zhilian'])
-      assert.equal(isSidebarEntryActive(entryById(sidebarEntries(), id), '/workbench', channel), false, `${id} 不得在 /workbench 高亮`)
-  }
-})
-
-check('尾斜杠与绝对路径不影响选中态', () => {
-  assert.equal(activeSidebarEntryId('/workbench/', ''), 'review')
-  assert.equal(activeSidebarEntryId('/boss/', ''), 'boss')
-  assert.equal(activeSidebarEntryId('/workbench/?channel=OFFERTODAY', 'OFFERTODAY'), 'offertoday')
-  assert.equal(activeSidebarEntryId('/workbench?channel=JOBSDB', 'JOBSDB'), 'jobsdb')
+check('旧分析子页选中所属平台，按完整路径段匹配', () => {
+  assert.equal(activeSidebarEntryId('/boss/analysis/'), 'boss')
+  assert.equal(activeSidebarEntryId('/51job/analysis'), 'job51')
+  assert.equal(activeSidebarEntryId('/zhilian/analysis'), 'zhilian')
+  assert.equal(activeSidebarEntryId('/workbench/?channel=OFFERTODAY'), 'review')
+  assert.equal(activeSidebarEntryId('/boss-other'), null)
 })
 
 check('四个配置页的“查看该平台岗位”链接指向对应渠道审核页', () => {
@@ -126,7 +104,7 @@ check('纯函数：每次返回副本，外部修改不污染下一次展示', (
 
 check('只暴露展示字段，没有授权/执行/写入口', () => {
   for (const item of sidebarEntries()) {
-    assert.deepEqual(Object.keys(item).sort(), ['channel', 'href', 'id', 'label', 'path'].filter(key => key in item).sort())
+    assert.deepEqual(Object.keys(item).sort(), ['href', 'id', 'label'])
     for (const key of ['authorize', 'execute', 'dispatch', 'claim', 'send', 'run', 'start'])
       assert.equal(key in item, false, `${item.id} 不得暴露 ${key}`)
   }

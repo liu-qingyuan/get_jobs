@@ -1,8 +1,8 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname, useSearchParams } from 'next/navigation'
-import { Suspense, useEffect, useState } from 'react'
+import { usePathname } from 'next/navigation'
+import { useEffect, useState } from 'react'
 import { BiEnvelope, BiBriefcase, BiSearch, BiTask, BiUserCircle, BiBrain, BiGlobe, BiBuildings, BiMoon, BiSun } from 'react-icons/bi'
 import type { IconType } from 'react-icons'
 import { motion } from 'framer-motion'
@@ -35,10 +35,8 @@ const entryColors: Record<SidebarEntryId, string> = {
   jobsdb: 'text-amber-300',
 }
 
-function SidebarContent() {
+export default function Sidebar() {
   const pathname = usePathname()
-  const searchParams = useSearchParams()
-  const channel = searchParams.get('channel')
   const { theme, setTheme } = useTheme()
   const [mounted, setMounted] = useState(false)
 
@@ -215,7 +213,7 @@ function SidebarContent() {
           <div className="space-y-2">
             {platforms.map((item, index) => {
               const Icon = entryIcons[item.id]
-              const isActive = isSidebarEntryActive(item, pathname, channel)
+              const isActive = isSidebarEntryActive(item, pathname)
               return (
                 <motion.div
                   key={item.id}
@@ -263,14 +261,5 @@ function SidebarContent() {
         </div>
       </motion.div>
     </motion.div>
-  )
-}
-
-export default function Sidebar() {
-  // 静态导出：useSearchParams 必须位于 Suspense 边界内，否则 next build 失败。
-  return (
-    <Suspense fallback={null}>
-      <SidebarContent />
-    </Suspense>
   )
 }

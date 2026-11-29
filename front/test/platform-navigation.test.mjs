@@ -13,6 +13,7 @@ import {
   OFFERTODAY_DISPATCH_PROOF_BY_BUILD,
   platformNavigation,
 } from '../lib/platform-navigation.ts'
+import { sidebarEntries } from '../lib/sidebar-navigation.ts'
 
 const passed = []
 function check(name, fn) {
@@ -45,10 +46,17 @@ check('每行只暴露展示字段，没有授权/执行函数', () => {
   }
 })
 
-check('Boss 一行同时提供 /boss 旧入口和 /workbench 工作台链接', () => {
+check('六个平台首个链接与侧栏平台页一致', () => {
+  const rows = platformNavigation()
+  for (const { id, href } of sidebarEntries().filter(entry => entry.id !== 'review')) {
+    assert.deepEqual(row(rows, id).links[0], { label: '平台页', href })
+  }
+})
+
+check('Boss 一行同时提供平台页和全局岗位审核入口', () => {
   const boss = row(platformNavigation(), 'boss')
   assert.deepEqual(boss.links.map(link => link.href), ['/boss', '/workbench'])
-  assert.deepEqual(boss.links.map(link => link.label), ['旧审核入口', '工作台'])
+  assert.deepEqual(boss.links.map(link => link.label), ['平台页', '岗位审核'])
   const cv = boss.capabilities.find(item => item.id === 'cv-delivery')
   assert.equal(cv.status, 'unsupported')
   assert.match(cv.detail, /CV 未尝试/)
@@ -107,7 +115,7 @@ check('JobsDB 文案说明 apply-single、冻结材料/授权/占位及单岗实
     '送达凭据',
   ])
     assert.equal(copy.includes(required), true, `JobsDB 文案缺少：${required}`)
-  assert.deepEqual(jobsdb.links.map(link => link.href), ['/workbench'])
+  assert.deepEqual(jobsdb.links.map(link => link.href), ['/jobsdb'])
   assert.equal(jobsdb.capabilities.find(item => item.id === 'batch-outbound').status, 'blocked')
   assert.equal(jobsdb.capabilities.find(item => item.id === 'cv-evidence').status, 'unknown')
 })

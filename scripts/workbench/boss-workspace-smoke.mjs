@@ -14,6 +14,7 @@ const chartUrl = `https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/${chartBundle
 const streamPath = '/api/jobs/login-status/stream'
 const reviewPath = 'GET /api/workbench/review-cards?channel=BOSS'
 const allReviewPath = 'GET /api/workbench/review-cards'
+const auditStatePath = 'GET /api/workbench/state?refreshMatching=false'
 const calls = []
 const unexpected = []
 const card = {
@@ -27,6 +28,11 @@ const cards = [
   { ...card, candidateId: 'boss-ineligible', title: '不在范围的岗位', status: 'INELIGIBLE' },
   { ...card, candidateId: 'other', channel: 'JOBSDB', title: '其他渠道岗位' },
 ]
+const auditTask = {
+  id: 'boss-audit-task', attemptId: 'boss-audit-attempt', platformJobId: 'boss-audit-job',
+  channel: 'BOSS', kind: 'APPLICATION', company: '合成公司', title: '合成 Boss 执行尝试',
+  state: 'UNKNOWN', events: [], description: '仅供测试的 JD 要求',
+}
 let keywords = '原配置'
 let emptyReview = false
 let releaseConfig
@@ -71,6 +77,9 @@ try {
     calls.push(call)
     if (call === reviewPath) return route.fulfill({ json: { cards: emptyReview ? [cards.at(-1)] : cards } })
     if (call === allReviewPath) return route.fulfill({ json: { cards } })
+    if (call === auditStatePath) return route.fulfill({ json: {
+      tasks: [auditTask], scope: { authorizations: [] }, candidates: { jobs: [] }, jobsdbAttempts: [], platforms: {},
+    } })
     if (call === 'GET /api/boss/config') {
       await initialConfig
       return route.fulfill({ json: { config: { keywords } } })
@@ -114,7 +123,9 @@ try {
   await input.fill('未保存的关键词')
 
   await tab('执行审计').click()
-  await page.getByRole('tabpanel', { name: '执行审计' }).getByText('Boss 执行审计尚未接入').waitFor()
+  await page.getByText('合成 Boss 执行尝试', { exact: true }).waitFor()
+  await page.getByText('合成公司 · 结果待核实', { exact: true }).waitFor()
+  assert.equal(calls.filter(call => call === auditStatePath).length, 1, '执行审计只读一次状态')
   await page.evaluate(() => window.loginStreams[0].dispatchEvent(new MessageEvent('login-status', {
     data: '{"platform":"boss","isLoggedIn":true}',
   })))
@@ -164,7 +175,7 @@ try {
   assert.equal(await channel.inputValue(), 'BOSS')
   await channel.selectOption('')
   await page.getByRole('button', { name: /其他渠道岗位/ }).waitFor()
-  assert.deepEqual(unexpected, [], '零真实外部流量、零 /state、零任务/claim/Runner 请求')
+  assert.deepEqual(unexpected, [], '零真实外部流量、审核零 /state、审计一次只读 /state、零任务/claim/Runner 请求')
   console.log('Boss static workspace Playwright: four tabs, fixed review, draft, login/Cookie, legacy analysis and global review passed')
 } finally {
   await browser.close()

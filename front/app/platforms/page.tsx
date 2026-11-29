@@ -33,7 +33,7 @@ export default function PlatformsPage() {
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      const state = await workbenchGet<Pick<WorkbenchState, 'runtime' | 'platforms'>>('/state')
+      const state = await workbenchGet<Pick<WorkbenchState, 'runtime' | 'platforms'>>('/state?refreshMatching=false')
       setRuntime(state.runtime)
       setPlatforms(state.platforms)
       setLoadError('')
@@ -77,7 +77,6 @@ export default function PlatformsPage() {
 
       <section className={panel} aria-labelledby="platform-table-title">
         <h2 id="platform-table-title" className="text-lg font-semibold">平台入口、能力与限制</h2>
-        <p className={`${small} mt-1`}>每行只对应一个平台；Boss 一行内同时保留旧审核入口和工作台入口。跳转本身不产生外发动作。</p>
         <div className="mt-4 overflow-x-auto">
           <table className="w-full min-w-[46rem] border-collapse text-left align-top" data-testid="platform-navigation">
             <caption className="sr-only">六个平台与公司官网的入口、能力和限制</caption>

@@ -129,10 +129,10 @@ function bossRow(runtime: NavigationRuntime, platforms?: NavigationPlatforms): P
   return {
     id: 'boss',
     name: 'Boss',
-    summary: '受控单岗首击；旧审核入口与工作台是同一个逻辑平台。',
+    summary: '平台配置、投递分析、岗位审核与受控单岗首击的执行审计。',
     links: [
-      { label: '旧审核入口', href: '/boss' },
-      { label: '工作台', href: '/workbench' },
+      { label: '平台页', href: '/boss' },
+      { label: '岗位审核', href: '/workbench' },
     ],
     capabilities: [
       bossCapability(runtime),
@@ -156,7 +156,7 @@ function unsupportedPlatformRow(id: PlatformId, name: string, href: string): Pla
     id,
     name,
     summary: '保留既有旧页面与旧 batch Worker；受控单目标能力未实现。',
-    links: [{ label: '旧页面', href }],
+    links: [{ label: '平台页', href }],
     capabilities: [
       {
         id: 'controlled-single-target',
@@ -203,7 +203,7 @@ function offerTodayRow(runtime: NavigationRuntime, platforms?: NavigationPlatfor
     id: 'offertoday',
     name: 'OfferToday',
     summary: '公开岗位只读读取与逐岗申请入口；已有一次经单次授权的 CV 送达证据，生产自动发送保持关闭。',
-    links: [{ label: '工作台（逐岗审核）', href: '/workbench' }],
+    links: [{ label: '平台页', href: '/offertoday' }],
     capabilities: [
       publicRead,
       {
@@ -282,7 +282,7 @@ function jobsDbRow(runtime: NavigationRuntime, platforms?: NavigationPlatforms):
     id: 'jobsdb',
     name: 'JobsDB',
     summary: '工作台受控单岗申请沿用既有 apply-single 与原 applications.db 占位。',
-    links: [{ label: '工作台（单岗申请）', href: '/workbench' }],
+    links: [{ label: '平台页', href: '/jobsdb' }],
     capabilities: [
       single,
       {
