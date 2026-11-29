@@ -26,10 +26,19 @@
 
 ## 未做与边界
 
-- 截至 2026-11-29 未派发实施；无真实投递，未改 `debugger=0`，未操作 9532/9533、`browser-data`、`.workbench`、`.jobsdb` 或真实账号/简历。
+- 2026-11-29 早些时候尚未派发实施；该条已被当日晚间交付取代（见下）。整批无真实投递，未改 `debugger=0`，未操作 9532/9533、`browser-data`、`.workbench`、`.jobsdb` 或真实账号/简历。
 - 不声称真实平台 E2E 或 CV 送达。
 - Spec #60 正文未改；ADR 0005 的更新属于 #64。
 - 本 wiki 位于公开仓库，属于内部工作记录。
+
+## 交付（2026-11-29 晚）
+
+- #62 `dffcc69`（含 `74535de` 旧断言修正）、#63 `3004d60`、#64 `c2453fe` 与 review 修复 `54c3b54` 均已 push 到 `main`；三张 Ticket 已关闭。
+- 实现：Boss 卡片 `decision`；cycle 按决策分流；显式 cycle 的 Boss CONTACT 任务 `autoApply` + `AUTO_POLICY` 自动审批（`sayHi`，同事务）；`CONTACTED` 终态、不记 `SUBMITTED`、不进入 `SEND_CV`；执行审计显示 `AUTO_POLICY`/`USER_REVIEW`/`CONTACTED`；ADR 0005 与 `CONTEXT.md` 已更新。
+- 验证：完整 `./gradlew test` 通过；`WorkbenchCycleContractHttpTest` 45、`BossContactEffectTest` 12、`WorkbenchReviewCardsHttpTest` 12、`WorkbenchBossHttpTest` 5；前端 review-cards 10、execution-audit 7、navigation 14、sidebar 9；`npm run build` 通过。
+- 双轴 review：Standards 与 Spec 均 `accepted`，无 Critical/High 遗留；Standards 的两个阻塞项（CONTEXT 未同步、autoApply 任务仍显示会 409 的人工核准）已由 `54c3b54` 修复。
+- 已知未关闭（Medium）：`autoApply` 任务在审批后若 JD/简历/材料变化，恢复会停在 `NEEDS_INPUT`；当前可改回原材料或修正 `sayHi` 后恢复，但没有“材料变化后重新自动核准”的路径。是否开 follow-up 待用户决定。
+- 未执行真实 Boss E2E；`execution-audit.browser.mjs` 仅做语法检查（本机 front 未安装 `playwright`），未新增依赖。
 
 ## 下一步
 
