@@ -114,22 +114,11 @@ public class ZhilianController {
     }
 
     /**
-     * 触发智联招聘登录：在未登录时点击二维码入口，等待扫码
+     * 打开智联招聘登录入口，扫码结果由状态监控推送。
      */
     @PostMapping("/login")
     public ResponseEntity<Map<String, Object>> triggerZhilianLogin() {
-        Map<String, Object> response = new HashMap<>();
-        try {
-            playwrightManager.triggerZhilianLogin();
-            response.put("success", true);
-            response.put("message", "已尝试打开智联二维码登录入口，请在浏览器扫码登录");
-            return ResponseEntity.ok(response);
-        } catch (Exception e) {
-            log.error("触发智联登录失败", e);
-            response.put("success", false);
-            response.put("message", "触发登录失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(response);
-        }
+        return PlatformLogin.open(playwrightManager, playwrightManager::triggerZhilianLogin);
     }
 
     /**

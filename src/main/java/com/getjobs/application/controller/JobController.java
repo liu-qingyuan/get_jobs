@@ -283,18 +283,7 @@ public class JobController {
     /** 触发51job登录流程 */
     @PostMapping("/51job/login")
     public ResponseEntity<Map<String, Object>> triggerLogin() {
-        Map<String, Object> response = new HashMap<>();
-        try {
-            playwrightManager.trigger51jobLogin();
-            response.put("success", true);
-            response.put("message", "已打开51job登录页并尝试点击扫码登录，请扫码完成登录");
-            return ResponseEntity.ok(response);
-        } catch (Exception e) {
-            log.error("触发51job登录失败", e);
-            response.put("success", false);
-            response.put("message", "触发登录失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(response);
-        }
+        return PlatformLogin.open(playwrightManager, playwrightManager::trigger51jobLogin);
     }
 
     /** 检查51job登录状态 */

@@ -2,6 +2,7 @@ package com.getjobs.application.workbench;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -11,6 +12,18 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class WorkbenchConfigurationTest {
     @TempDir Path root;
+
+    @Test void onlyOneRunnerCanOwnTheSameWorkbenchDataDirectory() {
+        var service = new WorkbenchService(root.resolve("workspace"), root.resolve("legacy"), new ObjectMapper());
+        try (var first = new WorkbenchRunner(service, List.of(), "", 1)) {
+            var conflict = assertThrows(IllegalStateException.class,
+                    () -> new WorkbenchRunner(service, List.of(), "", 1));
+            assertTrue(conflict.getMessage().contains("工作台数据目录已被使用"));
+        }
+        try (var reopened = new WorkbenchRunner(service, List.of(), "", 1)) {
+            assertFalse(reopened.runtime().path("busy").asBoolean());
+        }
+    }
 
     @Test void offerTodayScriptConfigurationIsIndependentOfTheOfficialAiCommand() {
         try (var context = new AnnotationConfigApplicationContext()) {

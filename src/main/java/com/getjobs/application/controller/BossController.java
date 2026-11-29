@@ -73,16 +73,7 @@ public class BossController {
             return ResponseEntity.status(409).body(Map.of("success", false,
                     "message", "请先停止扫描再打开登录页"));
         }
-        playwrightManager.ensureReady();
-        playwrightManager.runOnPlaywright(() -> {
-            var page = playwrightManager.getBossPage();
-            page.navigate("https://www.zhipin.com/web/user/?ka=header-login",
-                    new com.microsoft.playwright.Page.NavigateOptions()
-                            .setWaitUntil(com.microsoft.playwright.options.WaitUntilState.DOMCONTENTLOADED)
-                            .setTimeout(30000));
-            page.bringToFront();
-        });
-        return ResponseEntity.ok(Map.of("success", true, "message", "已打开项目BOSS登录页，请在浏览器核验登录"));
+        return PlatformLogin.open(playwrightManager, playwrightManager::triggerBossLogin);
     }
 
     /** Inspect the existing managed page when idle; no cookie or credential export. */

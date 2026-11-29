@@ -12,6 +12,7 @@ import { Select } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import AnalysisContent from '@/app/liepin/analysis/AnalysisContent'
 import PageHeader from '@/app/components/PageHeader'
+import PlatformLoginButton from '@/app/components/PlatformLoginButton'
 import { API_BASE } from '@/lib/api'
 import { PLATFORM_REVIEW_LINK_LABEL, platformReviewHref } from '@/lib/sidebar-navigation'
 
@@ -277,23 +278,20 @@ export default function LiepinPage() {
             <Button asChild variant="outline" size="sm" className="rounded-full px-4 shadow">
               <Link href={platformReviewHref('LIEPIN')}>{PLATFORM_REVIEW_LINK_LABEL}</Link>
             </Button>
-            {checkingLogin ? (
-              <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
-                <BiPlay className="mr-1" /> 检查登录中...
-              </Button>
-            ) : !isLoggedIn ? (
-              <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
-                <BiPlay className="mr-1" /> 请先登录猎聘
-              </Button>
-            ) : isDelivering ? (
+            {isLoggedIn ? (
+              <span role="status" className="whitespace-nowrap text-xs text-muted-foreground">已连接</span>
+            ) : (
+              <PlatformLoginButton platform="liepin" label="猎聘" checking={checkingLogin} disabled={isDelivering} />
+            )}
+            {isDelivering ? (
               <Button onClick={handleStopDelivery} size="sm" className="rounded-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-600 hover:to-rose-700 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
                 <BiStop className="mr-1" /> 停止投递
               </Button>
-            ) : (
+            ) : isLoggedIn ? (
               <Button onClick={handleStartDelivery} size="sm" className="rounded-full bg-gradient-to-r from-teal-500 to-green-500 hover:from-teal-600 hover:to-green-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
                 <BiPlay className="mr-1" /> 开始投递
               </Button>
-            )}
+            ) : null}
             <Button onClick={() => setShowLogoutDialog(true)} size="sm" className="rounded-full bg-gradient-to-r from-red-500 to-pink-500 hover:from-red-600 hover:to-pink-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
               <BiLogOut className="mr-1" /> 退出登录
             </Button>

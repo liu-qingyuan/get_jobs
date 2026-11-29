@@ -11,6 +11,7 @@ import com.microsoft.playwright.options.WaitUntilState;
 import com.microsoft.playwright.options.LoadState;
 import com.microsoft.playwright.options.SameSiteAttribute;
 import jakarta.annotation.PreDestroy;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,6 +19,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 import org.springframework.scheduling.annotation.Scheduled;
 
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -36,6 +38,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -92,9 +95,6 @@ public class PlaywrightManager {
     // 控制是否暂停对zhilianPage的后台监控
     private volatile boolean zhilianMonitoringPaused = false;
 
-    // 记录智联招聘是否已处理过未登录引导（仅初始化时执行一次）
-    private volatile boolean zhilianLoginGuided = false;
-
     // 默认超时时间（毫秒）
   private static final int DEFAULT_TIMEOUT = 30000;
 
@@ -118,7 +118,7 @@ public class PlaywrightManager {
             Paths.get(System.getProperty("user.dir"), "browser-data").toString()));
     // Playwright 的 persistent context 在跨进程重启时不会可靠保留会话 cookie（无 Expires 的登录 cookie）。
     // 这是本机私有 profile 内的 storageState 快照，不导出、不进入通用资料；用于恢复会话级登录。
-    private static final Path AUTH_STATE = USER_DATA_DIR.resolve("boss-auth-state.json");
+    private static final String AUTH_STATE_FILE = "boss-auth-state.json";
 
     // 平台URL常量
     private static final String BOSS_URL = "https://www.zhipin.com";
@@ -154,11 +154,13 @@ public class PlaywrightManager {
     //
     // 这里把所有 Playwright 调用收敛到一个专用线程上串行执行。
     // ------------------------------------------------------------------
-    private static final String PW_THREAD_NAME = "playwright-thread";
+    @Getter(AccessLevel.NONE)
+    private volatile Thread playwrightThread;
 
     private final ExecutorService playwrightExecutor = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, PW_THREAD_NAME);
+        Thread thread = new Thread(runnable, "playwright-thread");
         thread.setDaemon(true);
+        playwrightThread = thread;
         return thread;
     });
 
@@ -167,7 +169,7 @@ public class PlaywrightManager {
 
     /** 当前是否已经在 Playwright 线程上（嵌套调用要就地执行，否则自己等自己会死锁） */
     private boolean onPlaywrightThread() {
-        return PW_THREAD_NAME.equals(Thread.currentThread().getName());
+        return Thread.currentThread() == playwrightThread;
     }
 
     /**
@@ -231,43 +233,6 @@ public class PlaywrightManager {
         return true;
     }
 
-    /**
-     * 把持久化 profile 里的"上次崩溃退出"标记改回正常。
-     * <p>
-     * 应用被强制停止（IDEA 的停止按钮、kill、崩溃）后，Chrome 下次启动会弹
-     * "要恢复页面吗？"模态框。这个框会挂起所有 CDP 页面操作 —— 表现为 navigate
-     * 永远不返回而且连超时都不触发，整个初始化线程焊死。
-     * 除了命令行标志，这里再把 Preferences 里的退出状态直接改掉。
-     */
-    private void sanitizeProfileExitState() {
-        Path preferences = USER_DATA_DIR.resolve("Default").resolve("Preferences");
-        if (!Files.isRegularFile(preferences)) {
-            return;
-        }
-        try {
-            ObjectMapper mapper = new ObjectMapper();
-            JsonNode root = mapper.readTree(preferences.toFile());
-            if (!(root instanceof ObjectNode rootNode)) {
-                return;
-            }
-            JsonNode profile = rootNode.get("profile");
-            if (!(profile instanceof ObjectNode profileNode)) {
-                return;
-            }
-            String exitType = profileNode.path("exit_type").asText("");
-            boolean exitedCleanly = profileNode.path("exited_cleanly").asBoolean(true);
-            if ("Normal".equals(exitType) && exitedCleanly) {
-                return;
-            }
-            profileNode.put("exit_type", "Normal");
-            profileNode.put("exited_cleanly", true);
-            mapper.writeValue(preferences.toFile(), rootNode);
-            log.info("已清除浏览器 profile 的崩溃退出标记（原 exit_type={}），避免弹出\"要恢复页面吗？\"", exitType);
-        } catch (Exception e) {
-            log.warn("清理 profile 退出状态失败（不影响启动）: {}", e.getMessage());
-        }
-    }
-
     /** Playwright 线程上是否有前台任务在跑（投递、初始化等） */
     public boolean isPlaywrightBusy() {
         return playwrightQueueDepth.get() > 0;
@@ -294,6 +259,35 @@ public class PlaywrightManager {
     @org.springframework.beans.factory.annotation.Value("${browser.auto-start:true}")
     private boolean autoStartPlatforms;
 
+    // The crash restore dialog can block CDP operations even with the launch flags set.
+    private void sanitizeProfileExitState(Path profile) {
+        Path preferences = profile.resolve("Default").resolve("Preferences");
+        if (!Files.isRegularFile(preferences)) {
+            return;
+        }
+        try {
+            ObjectMapper mapper = new ObjectMapper();
+            JsonNode root = mapper.readTree(preferences.toFile());
+            if (!(root instanceof ObjectNode rootNode)) {
+                return;
+            }
+            if (!(rootNode.get("profile") instanceof ObjectNode profileNode)) {
+                return;
+            }
+            String exitType = profileNode.path("exit_type").asText("");
+            boolean exitedCleanly = profileNode.path("exited_cleanly").asBoolean(true);
+            if ("Normal".equals(exitType) && exitedCleanly) {
+                return;
+            }
+            profileNode.put("exit_type", "Normal");
+            profileNode.put("exited_cleanly", true);
+            mapper.writeValue(preferences.toFile(), rootNode);
+            log.info("已清除浏览器 profile 的崩溃退出标记（原 exit_type={}）", exitType);
+        } catch (Exception e) {
+            log.warn("清理 profile 退出状态失败（不影响启动）: {}", e.getMessage());
+        }
+    }
+
     private void initInternal() {
         if (isInitialized()) {
             return;
@@ -302,44 +296,45 @@ public class PlaywrightManager {
         log.info("  初始化浏览器自动化引擎");
         log.info("========================================");
 
+        Path profile = profileDirectory();
         try {
-            // 启动Playwright，driver 指向 patchright（见 build.gradle.kts 的 installPatchrightDriver）
-            playwright = createPlaywright();
-            log.info("✓ Playwright引擎已启动 (driver: {})", describeDriver());
+            context = BrowserProfile.launch(profile, () -> {
+                // 启动Playwright，driver 指向 patchright（见 build.gradle.kts 的 installPatchrightDriver）
+                playwright = createPlaywright();
+                log.info("✓ Playwright引擎已启动 (driver: {})", describeDriver());
 
-            // 清掉上次的"崩溃退出"标记，双保险（命令行标志偶尔不生效）
-            sanitizeProfileExitState();
-
-            // 用持久化上下文启动：Patchright 官方明确要求用 launchPersistentContext，
-            // 而不是 launch() + newContext()。登录态直接落盘到 USER_DATA_DIR。
-            context = playwright.chromium().launchPersistentContext(USER_DATA_DIR,
-                    new BrowserType.LaunchPersistentContextOptions()
-                            .setChannel("chrome")   // 用本机真实 Chrome，而不是 Chromium
-                            .setHeadless(false)     // 无头必被检测
-                            .setSlowMo(50)          // 放慢操作速度，便于调试
-                            .setViewportSize(null)  // 不锁视口，用窗口实际大小
-                            .setChromiumSandbox(true) // 不加 --no-sandbox：它本身就是自动化特征
-                            .setArgs(List.of(
-                                    "--start-maximized",
-                                    // Patchright 会加 --disable-blink-features=AutomationControlled，
-                                    // Chrome 因此弹"不受支持的命令行标记"黄条，用 --test-type 抑制
-                                    "--test-type",
-                                    // 上次非正常退出（IDEA 停止按钮、崩溃、kill）后，Chrome 会弹
-                                    // "要恢复页面吗？"模态框。那个框会挂起所有 CDP 页面操作，
-                                    // 表现为 navigate 永远不返回、连超时都不触发，整个初始化焊死。
-                                    "--disable-session-crashed-bubble",
-                                    "--hide-crash-restore-bubble",
-                                    "--no-first-run",
-                                    "--no-default-browser-check",
-                                    // 强制直连，不走系统代理（代理出口 IP 更容易被风控标记）
-                                    "--no-proxy-server",
-                                    "--proxy-bypass-list=*",
-                                    // 把 navigator.webdriver 压成 false。
-                                    // patchright 的 driver 会自动加这个标志，但它的超时机制是坏的
-                                    // （navigate/isVisible/waitForLoadState 的 timeout 全部失效，
-                                    // 会把线程无限期挂死）；用官方 driver 就得自己加。
-                                    "--disable-blink-features=AutomationControlled"
-                            )));
+                // 用持久化上下文启动：Patchright 官方明确要求用 launchPersistentContext，
+                // 而不是 launch() + newContext()。登录态直接落盘到 USER_DATA_DIR。
+                BrowserProfile.checkAvailable(profile);
+                sanitizeProfileExitState(profile);
+                return playwright.chromium().launchPersistentContext(profile,
+                        new BrowserType.LaunchPersistentContextOptions()
+                                .setChannel("chrome")   // 用本机真实 Chrome，而不是 Chromium
+                                .setTimeout(DEFAULT_TIMEOUT)
+                                .setHeadless(false)     // 无头必被检测
+                                .setSlowMo(50)          // 放慢操作速度，便于调试
+                                .setViewportSize(null)  // 不锁视口，用窗口实际大小
+                                .setChromiumSandbox(true) // 不加 --no-sandbox：它本身就是自动化特征
+                                .setArgs(List.of(
+                                        "--start-maximized",
+                                        // Patchright 会加 --disable-blink-features=AutomationControlled，
+                                        // Chrome 因此弹"不受支持的命令行标记"黄条，用 --test-type 抑制
+                                        "--test-type",
+                                        // 抑制 Chrome 崩溃恢复提示。
+                                        "--disable-session-crashed-bubble",
+                                        "--hide-crash-restore-bubble",
+                                        "--no-first-run",
+                                        "--no-default-browser-check",
+                                        // 强制直连，不走系统代理（代理出口 IP 更容易被风控标记）
+                                        "--no-proxy-server",
+                                        "--proxy-bypass-list=*",
+                                        // 把 navigator.webdriver 压成 false。
+                                        // patchright 的 driver 会自动加这个标志，但它的超时机制是坏的
+                                        // （navigate/isVisible/waitForLoadState 的 timeout 全部失效，
+                                        // 会把线程无限期挂死）；用官方 driver 就得自己加。
+                                        "--disable-blink-features=AutomationControlled"
+                                )));
+            });
             // 刻意不设置 UserAgent：伪造 UA 只改字符串，改不了 navigator.platform 和
             // navigator.userAgentData，反而制造出"UA 说 Mac、platform 说 Win32"这种致命矛盾。
             browserClosed = false;
@@ -347,10 +342,11 @@ public class PlaywrightManager {
             // 让 isInitialized() 变 false，后续操作走重新初始化而不是一路 TargetClosedError
             context.onClose(closed -> {
                 browserClosed = true;
+                clearObservedLoginStatus();
                 log.warn("检测到浏览器已关闭，下次操作会自动重新初始化");
             });
             restoreAuthState();
-            log.info("✓ Chrome已启动（持久化上下文: {}）", USER_DATA_DIR);
+            log.info("✓ Chrome已启动（持久化上下文: {}）", profile);
             log.info("✓ BrowserContext已创建（所有平台共享）");
 
             // 顺序创建所有Page（避免并发创建Page导致的竞态条件）
@@ -410,6 +406,8 @@ public class PlaywrightManager {
             log.info("✓ 浏览器自动化引擎初始化完成（所有平台已依次启动）");
             log.info("========================================");
         } catch (Exception e) {
+            resetBrowser();
+            if (e instanceof ProfileInUseException occupied) throw occupied;
             log.error("✗ 浏览器自动化引擎初始化失败", e);
             throw new RuntimeException("Playwright初始化失败", e);
         }
@@ -588,12 +586,18 @@ public class PlaywrightManager {
         setupLoginMonitoring(bossPage);
     }
 
+    /** 打开并置前受管的 Boss 登录页。 */
+    public void triggerBossLogin() {
+        navigateForLogin(bossPage, BOSS_URL + "/web/user/?ka=header-login");
+        bossPage.bringToFront();
+    }
+
     /**
      * 检查Boss是否已登录
      */
     private boolean checkIfLoggedIn() {
         // Cookies may be expired or rejected by the server; require visible account UI.
-        // 更稳健的登录判断：优先检测用户头像/昵称是否可见；备用检测登录入口是否可见且包含“登录”文本
+        // 优先检测可见的用户昵称，兼容只展示头像的页面。
         try {
             Locator userLabel = bossPage.locator("li.nav-figure span.label-text").first();
             if (isVisibleQuick(userLabel)) {
@@ -606,17 +610,6 @@ public class PlaywrightManager {
             Locator navFigure = bossPage.locator("li.nav-figure").first();
             if (isVisibleQuick(navFigure)) {
                 return true;
-            }
-        } catch (Exception ignored) {}
-
-        try {
-            // 未登录时通常有“登录/注册”入口或按钮容器
-            Locator loginAnchor = bossPage.locator("li.nav-sign a, .btns").first();
-            if (isVisibleQuick(loginAnchor)) {
-                String text = loginAnchor.textContent(new Locator.TextContentOptions().setTimeout(LOCATOR_PROBE_TIMEOUT));
-                if (text != null && text.contains("登录")) {
-                    return false;
-                }
             }
         } catch (Exception ignored) {}
 
@@ -639,6 +632,10 @@ public class PlaywrightManager {
         }
     }
 
+    private boolean hasVisibleAccountMarker(Page page, String selector) {
+        return isVisibleQuick(page.locator(selector).filter(new Locator.FilterOptions().setVisible(true)).first());
+    }
+
     /**
      * 设置登录状态监控
      *
@@ -651,7 +648,7 @@ public class PlaywrightManager {
                 // 事件回调是在别的调用"进行中"被派发的，此时再去调 Playwright 属于重入，
                 // 会打断正在进行的导航。所以除了暂停标志，还要避开前台任务运行期。
                 if (!bossMonitoringPaused && !isPlaywrightBusy()) {
-                    checkLoginStatus(page, "boss");
+                    checkBossLoginStatus(page);
                 }
             }
         });
@@ -736,88 +733,26 @@ public class PlaywrightManager {
         setupLiepinLoginMonitoring(liepinPage);
     }
 
-    /**
-     * 检查猎聘是否已登录
-     * 已登录：能找到用户头像 <img class="header-quick-menu-user-photo" ...>
-     * 未登录：能找到 <span id="header-quick-menu-login">登录/注册</span>
-     */
     private boolean checkIfLiepinLoggedIn() {
-        try {
-            // 先检查“登录/注册”入口是否可见，若可见则明确未登录
-            try {
-                Locator loginEntry = liepinPage.locator(
-                    "#header-quick-menu-login, a[href*='login'], a[data-key='login'], button[data-key='login'], text=/登录|注册/").first();
-                if (isVisibleQuick(loginEntry)) {
-                    log.info("检测到未登录猎聘，保持在登录页或首页等待扫码登录");
-                    // 若不在登录页，则导航到登录页并尝试切换二维码
-                    String currentUrl = null;
-                    try { currentUrl = liepinPage.url(); } catch (Exception ignored) {}
-                    try {
-                        if (currentUrl == null || !currentUrl.contains("/login")) {
-                            liepinPage.navigate("https://www.liepin.com/login");
-                            try { Thread.sleep(800); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-                        }
-                        // 优先点击官方切换二维码的容器
-                        Locator qrSwitch = liepinPage.locator(".switch-type-mask-img-box").first();
-                        if (isVisibleQuick(qrSwitch)) {
-                            qrSwitch.click();
-                            log.info("已切换到猎聘二维码登录页面，等待用户扫码...");
-                        } else {
-                            // 兼容新版页面：图片资源名包含 qrcode-btn，需要点击其父级按钮
-                            Locator qrImg = liepinPage.locator("img[src*='qrcode-btn']").first();
-                            if (qrImg.count() > 0 && isVisibleQuick(qrImg)) {
-                                try {
-                                    // 尝试点击父节点或最近的可点击容器
-                                    qrImg.click();
-                                } catch (Exception ignored) {
-                                    try {
-                                        Locator parentBtn = qrImg.locator("xpath=ancestor::button[1] | xpath=ancestor::*[contains(@class,'btn')][1]").first();
-                                        if (parentBtn.count() > 0 && isVisibleQuick(parentBtn)) {
-                                            parentBtn.click();
-                                        }
-                                    } catch (Exception ignored2) {}
-                                }
-                                log.info("已通过二维码按钮切换到扫码登录状态");
-                            }
-                        }
-                    } catch (Exception e) {
-                        log.debug("猎聘登录页引导/二维码切换失败: {}", e.getMessage());
-                    }
-                    return false;
-                }
-            } catch (Exception ignored) {}
+        String host = pageHost(liepinPage);
+        return (host.equals(LIEPIN_DOMAIN) || host.endsWith("." + LIEPIN_DOMAIN))
+                && !liepinLoginPrompt(liepinPage)
+                && hasVisibleAccountMarker(liepinPage, "#header-quick-menu-user-info, .header-quick-menu-user-photo");
+    }
 
-            // 再检查已登录特征：用户信息容器或用户头像是否存在（无需强制可见）
-            try {
-                if (liepinPage.locator("#header-quick-menu-user-info").count() > 0) {
-                    log.debug("猎聘登录检测：存在用户信息容器，判定已登录");
-                    return true;
-                }
-            } catch (Exception ignored) {}
+    private boolean liepinLoginPrompt(Page page) {
+        if (page.isClosed()) return true;
+        String path = URI.create(page.url()).getPath();
+        return "/login".equals(path) || isVisibleQuick(page.locator("#header-quick-menu-login").first());
+    }
 
-            try {
-                if (liepinPage.locator("img.header-quick-menu-user-photo, .header-quick-menu-user-photo").count() > 0) {
-                    log.debug("猎聘登录检测：存在用户头像元素，判定已登录");
-                    return true;
-                }
-            } catch (Exception ignored) {}
-
-            // 兜底：若不存在登录入口且也未找到明确已登录特征，按已登录处理（避免误判）
-            try {
-                boolean loginEntryExists = liepinPage.locator("#header-quick-menu-login, a[href*='login']").count() > 0;
-                if (!loginEntryExists) {
-                    log.info("猎聘登录检测：未发现登录入口，兜底判定为已登录");
-                    return true;
-                }
-            } catch (Exception ignored) {}
-
-            // 默认未登录
-            log.debug("猎聘登录检测：未匹配到明确特征，判定未登录");
-            return false;
-        } catch (Exception e) {
-            log.debug("猎聘登录检测异常: {}", e.getMessage());
-            return false;
+    /** 打开猎聘登录入口，登录结果由状态监控确认。 */
+    public void triggerLiepinLogin() {
+        liepinPage = managedLoginPage(liepinPage);
+        if (!checkIfLiepinLoggedIn()) {
+            navigateForLogin(liepinPage, LIEPIN_URL + "/login");
         }
+        liepinPage.bringToFront();
     }
 
     /**
@@ -946,36 +881,13 @@ public class PlaywrightManager {
         setup51jobLoginMonitoring(job51Page);
     }
 
-    /**
-     * 检查51job是否已登录
-     */
-  private boolean checkIf51jobLoggedIn() {
-      try {
-            // 未登录特征：存在“登录/注册”入口
-            Locator loginBtn = job51Page.locator("span.login.loginBtnClick").first();
-            if (isVisibleQuick(loginBtn)) {
-                String txt = (loginBtn.textContent() == null ? "" : loginBtn.textContent()).trim();
-                if (txt.contains("登录")) {
-                    return false;
-                }
-            }
-            // 已登录特征（增强）：顶部显示用户名入口或个人中心链接
-            // 1) 明确的用户名锚点（类名：uname e_icon at）
-            Locator userAnchor = job51Page.locator("a.uname.e_icon.at");
-            if (userAnchor.count() > 0 && isVisibleQuick(userAnchor.first())) {
-                return true;
-            }
-            // 2) 个人中心链接（href=/pc/my/myjob）
-            Locator myJobLink = job51Page.locator("a[href*='/pc/my/myjob']");
-            if (myJobLink.count() > 0 && isVisibleQuick(myJobLink.first())) {
-                return true;
-            }
-            // 3) 其他可能的用户信息容器（旧的兜底选择器）
-            return job51Page.locator(".login-info, .user-info, .username").count() > 0;
-      } catch (Exception e) {
-          return false;
-      }
-  }
+    private boolean checkIf51jobLoggedIn() {
+        String host = pageHost(job51Page);
+        return (host.equals(JOB51_DOMAIN) || host.endsWith("." + JOB51_DOMAIN))
+                && !host.equals("login.51job.com")
+                && !isVisibleQuick(job51Page.locator("span.login.loginBtnClick").first())
+                && hasVisibleAccountMarker(job51Page, "a.uname.e_icon.at, a[href*='/pc/my/myjob'], .user-info .username");
+    }
 
     /**
      * 设置51job登录状态监控
@@ -1002,12 +914,9 @@ public class PlaywrightManager {
      */
     private void check51jobLoginStatus(Page page) {
         try {
-            boolean isLoggedIn = checkIf51jobLoggedIn();
-            // 如果登录状态发生变化（从未登录变为已登录）
-            Boolean previousStatus = loginStatus.get("51job");
-            if (isLoggedIn && (previousStatus == null || !previousStatus)) {
-                on51jobLoginSuccess();
-            }
+            observeLogin("51job", checkIf51jobLoggedIn(),
+                    () -> page.isClosed() || pageHost(page).equals("login.51job.com")
+                            || isVisibleQuick(page.locator("span.login.loginBtnClick").first()), this::on51jobLoginSuccess);
         } catch (Exception e) {
             // 忽略检查过程中的异常，避免影响正常流程
             log.debug("检查51job平台登录状态时发生异常: {}", e.getMessage());
@@ -1147,62 +1056,14 @@ public class PlaywrightManager {
         log.debug("51job登录监控已恢复");
     }
 
-    /**
-     * 触发 51job 登录流程：打开登录页并点击“微信扫码登录”按钮
-     */
+    /** 打开 51job 登录入口，优先显示微信扫码选项。 */
     public void trigger51jobLogin() {
-        try {
-            if (job51Page == null) {
-                if (context == null) {
-                    throw new IllegalStateException("浏览器上下文尚未初始化");
-                }
-                job51Page = context.newPage();
-            }
-
-            // 如果已登录则直接返回
-            if (checkIf51jobLoggedIn()) {
-                log.info("检测到已登录51job，跳过登录触发");
-                return;
-            }
-
-            // 先尝试在首页点击“登录/注册”入口
-            try {
-                job51Page.navigate(JOB51_URL, new Page.NavigateOptions()
-                    .setTimeout(60000)
-                    .setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
-                Locator loginEntry = job51Page.locator("span.login.loginBtnClick, text=/登录\\/注册|登录|注册/").first();
-                if (isVisibleQuick(loginEntry)) {
-                    loginEntry.click(new Locator.ClickOptions().setTimeout(DEFAULT_TIMEOUT));
-                }
-            } catch (Exception e) {
-                log.debug("在首页尝试点击登录入口失败: {}", e.getMessage());
-            }
-
-            // 跳转到官方登录页
-            String loginUrl = "https://login.51job.com/login.php";
-            job51Page.navigate(loginUrl, new Page.NavigateOptions()
-                .setTimeout(60000)
-                .setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
-
-            // 尝试点击“微信扫码登录”按钮
-            Locator wechatScanBtn = job51Page.locator(
-                "i.passIcon.custom-cursor-on-hover[data-sensor-id='sensor_login_wechatScan'], " +
-                "i.passIcon[data-sensor-id='sensor_login_wechatScan'], " +
-                "[data-sensor-id='sensor_login_wechatScan']"
-            ).first();
-
-            if (isVisibleQuick(wechatScanBtn)) {
-                wechatScanBtn.click(new Locator.ClickOptions().setTimeout(DEFAULT_TIMEOUT));
-                log.info("已点击51job登录页的微信扫码按钮，等待用户扫码登录...");
-            } else {
-                log.warn("未找到微信扫码登录按钮，用户可在登录页自行选择扫码方式");
-            }
-
-            // 不阻塞等待：监控会自动检测到登录成功并保存Cookie
-        } catch (Exception e) {
-            log.error("触发51job登录流程失败: {}", e.getMessage(), e);
-            throw new RuntimeException("触发51job登录流程失败", e);
+        job51Page = managedLoginPage(job51Page);
+        if (!checkIf51jobLoggedIn()) {
+            navigateForLogin(job51Page, "https://login.51job.com/login.php");
+            showQrOption(job51Page, "[data-sensor-id='sensor_login_wechatScan']");
         }
+        job51Page.bringToFront();
     }
 
     /**
@@ -1282,131 +1143,12 @@ public class PlaywrightManager {
         setupZhilianLoginMonitoring(zhilianPage);
     }
 
-    /**
-     * 检查智联招聘是否已登录
-     * 未登录时只在首次检测时引导用户到登录页
-     */
     private boolean checkIfZhilianLoggedIn() {
-        try {
-            if (zhilianPage == null) {
-                return false;
-            }
-
-            boolean isLoggedIn = false;
-            boolean loginButtonExists = false;
-
-            // 检查是否存在"登录/注册"按钮
-            try {
-                Locator loginButton = zhilianPage.locator("a.home-header__c-no-login").first();
-                int count = loginButton.count();
-                if (count > 0) {
-                    loginButtonExists = true;
-                    // 尝试获取文本进一步确认
-                    try {
-                        String buttonText = loginButton.textContent();
-                        if (buttonText != null && buttonText.contains("登录")) {
-                            loginButtonExists = true;
-                        }
-                    } catch (Exception e) {
-                        log.debug("智联招聘：获取登录按钮文本失败: {}", e.getMessage());
-                    }
-                }
-            } catch (Exception e) {
-                log.debug("智联招聘：检查登录按钮时异常: {}", e.getMessage());
-            }
-
-            // 如果存在登录按钮，说明未登录
-            if (loginButtonExists) {
-                // 只在首次检测到未登录时执行引导操作
-                if (!zhilianLoginGuided) {
-                    log.info("检测到未登录智联招聘，重定向到登录页面");
-                    zhilianLoginGuided = true;
-
-                    // 重定向到登录页面
-                    String currentUrl = null;
-                    try {
-                        currentUrl = zhilianPage.url();
-                    } catch (Exception ignored) {
-                    }
-
-                    try {
-                        if (currentUrl == null || !currentUrl.contains("passport.zhaopin.com/login")) {
-                            boolean loginNavOk = false;
-                            try {
-                                zhilianPage.navigate(
-                                        "https://passport.zhaopin.com/login",
-                                        new Page.NavigateOptions()
-                                                .setTimeout(60000)
-                                                .setWaitUntil(WaitUntilState.DOMCONTENTLOADED)
-                                );
-                                loginNavOk = true;
-                            } catch (Exception navEx) {
-                                String urlAfter = null;
-                                try {
-                                    urlAfter = zhilianPage.url();
-                                } catch (Exception ignored2) {}
-
-                                if (urlAfter != null && urlAfter.contains("passport.zhaopin.com")) {
-                                    loginNavOk = true;
-                                    log.debug("智联招聘：登录页导航异常但已在登录域: {}", navEx.getMessage());
-                                } else {
-                                    log.warn("智联招聘：导航至登录页失败: {}", navEx.getMessage());
-                                }
-                            }
-
-                            if (loginNavOk) {
-                                try {
-                                    zhilianPage.waitForLoadState(LoadState.DOMCONTENTLOADED, new Page.WaitForLoadStateOptions().setTimeout(LOAD_STATE_TIMEOUT));
-                                } catch (Exception ignored) {}
-                                try {
-                                    zhilianPage.waitForSelector(
-                                            "div.zppp-panel-normal-bar__img, " +
-                                            "div.passport-login, #J_loginWrap, " +
-                                            "div[class*='qrcode'], img[src*='qrcode']",
-                                            new Page.WaitForSelectorOptions().setTimeout(30000)
-                                    );
-                                } catch (Exception e) {
-                                    log.debug("智联招聘：登录页关键元素等待失败: {}", e.getMessage());
-                                }
-                            }
-                        }
-
-                        // 点击二维码登录按钮
-                        Locator qrToggle = zhilianPage.locator("div.zppp-panel-normal-bar__img").first();
-                        if (qrToggle.count() > 0 && isVisibleQuick(qrToggle)) {
-                            qrToggle.click(new Locator.ClickOptions().setTimeout(DEFAULT_TIMEOUT));
-                            log.info("已切换到智联二维码登录页面，等待用户扫码...");
-                        } else {
-                            log.info("智联招聘登录页面已打开，等待用户扫码...");
-                        }
-                    } catch (Exception e) {
-//                        log.warn("智联招聘：打开二维码登录面板失败: {}", e.getMessage());
-                    }
-                }
-                return false;
-            }
-
-            // 检查是否有已登录的特征
-            try {
-                String url = zhilianPage.url();
-                if (url != null && url.contains("i.zhaopin.com")) {
-                    log.debug("智联招聘：URL包含i.zhaopin.com，判定为已登录");
-                    isLoggedIn = true;
-                }
-            } catch (Exception ignore) {
-            }
-
-            // 如果没有登录按钮，也认为已登录
-            if (!loginButtonExists) {
-                log.debug("智联招聘：未检测到登录按钮，判定为已登录");
-                isLoggedIn = true;
-            }
-
-            return isLoggedIn;
-        } catch (Exception e) {
-            log.warn("智联招聘：检查登录状态异常: {}", e.getMessage());
-            return false;
-        }
+        String host = pageHost(zhilianPage);
+        return (host.equals(ZHILIAN_DOMAIN) || host.endsWith("." + ZHILIAN_DOMAIN))
+                && !host.equals("passport.zhaopin.com")
+                && !isVisibleQuick(zhilianPage.locator("a.home-header__c-no-login").first())
+                && hasVisibleAccountMarker(zhilianPage, ".user-info, .user-name, .username-text");
     }
 
     /**
@@ -1434,62 +1176,54 @@ public class PlaywrightManager {
      */
     private void checkZhilianLoginStatus(Page page) {
         try {
-            boolean isLoggedIn = checkIfZhilianLoggedIn();
-            // 如果登录状态发生变化（从未登录变为已登录）
-            Boolean previousStatus = loginStatus.get("zhilian");
-            if (isLoggedIn && (previousStatus == null || !previousStatus)) {
-                onZhilianLoginSuccess();
-            }
+            observeLogin("zhilian", checkIfZhilianLoggedIn(),
+                    () -> page.isClosed() || pageHost(page).equals("passport.zhaopin.com")
+                            || isVisibleQuick(page.locator("a.home-header__c-no-login").first()), this::onZhilianLoginSuccess);
         } catch (Exception e) {
             // 忽略检查过程中的异常，避免影响正常流程
             log.debug("检查智联招聘平台登录状态时发生异常: {}", e.getMessage());
         }
     }
 
-    /**
-     * 主动触发智联招聘登录：点击二维码入口并等待登录成功跳转
-     */
+    /** 打开智联招聘登录入口，扫码完成由状态监控确认。 */
     public void triggerZhilianLogin() {
+        zhilianPage = managedLoginPage(zhilianPage);
+        if (!checkIfZhilianLoggedIn()) {
+            navigateForLogin(zhilianPage, "https://passport.zhaopin.com/login");
+            showQrOption(zhilianPage, "div.zppp-panel-normal-bar__img");
+        }
+        zhilianPage.bringToFront();
+    }
+
+    private Page managedLoginPage(Page page) {
+        if (!page.isClosed()) return page;
+        Page replacement = context.newPage();
+        replacement.setDefaultTimeout(DEFAULT_TIMEOUT);
+        return replacement;
+    }
+
+    private static String pageHost(Page page) {
+        if (page.isClosed()) return "";
+        String host = URI.create(page.url()).getHost();
+        return host == null ? "" : host.toLowerCase(Locale.ROOT);
+    }
+
+    private static void navigateForLogin(Page page, String url) {
+        Response response = page.navigate(url, new Page.NavigateOptions()
+                .setWaitUntil(WaitUntilState.DOMCONTENTLOADED).setTimeout(DEFAULT_TIMEOUT));
+        if (response != null && response.status() >= 400) {
+            throw new PlaywrightException("登录页请求失败，HTTP " + response.status());
+        }
+    }
+
+    private void showQrOption(Page page, String selector) {
         try {
-            if (zhilianPage == null) {
-                throw new IllegalStateException("智联招聘页面未初始化");
+            Locator option = page.locator(selector).first();
+            if (isVisibleQuick(option)) {
+                option.click(new Locator.ClickOptions().setTimeout(LOCATOR_PROBE_TIMEOUT));
             }
-
-            // 导航到智联首页，确保DOM就绪
-            zhilianPage.navigate(ZHILIAN_URL, new Page.NavigateOptions()
-                    .setTimeout(60000)
-                    .setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
-
-            // 如果看到未登录入口，尝试打开二维码登录面板
-            Locator noLoginAnchor = zhilianPage.locator("a.home-header__c-no-login").first();
-            if (isVisibleQuick(noLoginAnchor)) {
-                Locator qrToggle = zhilianPage.locator("div.zppp-panel-normal-bar__img").first();
-                if (isVisibleQuick(qrToggle)) {
-                    qrToggle.click(new Locator.ClickOptions().setTimeout(DEFAULT_TIMEOUT));
-                    log.info("已点击智联二维码登录入口，等待用户扫码...");
-                } else {
-                    log.warn("未找到二维码登录入口元素：div.zppp-panel-normal-bar__img");
-                }
-            } else {
-                log.info("未检测到未登录入口，可能已登录或在其他页面");
-            }
-
-            // 监听登录成功：等待URL跳转到 i.zhaopin.com 或用户信息元素出现
-            try {
-                zhilianPage.waitForURL("**i.zhaopin.com**", new Page.WaitForURLOptions().setTimeout(120_000));
-                onZhilianLoginSuccess();
-                return;
-            } catch (Exception ignored) {
-            }
-            try {
-                zhilianPage.waitForSelector(".user-info, .user-name, .username-text", new Page.WaitForSelectorOptions().setTimeout(120_000));
-                onZhilianLoginSuccess();
-            } catch (Exception e) {
-                log.warn("等待智联登录成功超时或失败: {}", e.getMessage());
-            }
-        } catch (Exception e) {
-            log.error("触发智联登录流程失败: {}", e.getMessage(), e);
-            throw new RuntimeException("触发智联登录流程失败", e);
+        } catch (PlaywrightException e) {
+            log.debug("无法切换扫码选项，可在已打开的登录入口手动选择", e);
         }
     }
 
@@ -1588,12 +1322,8 @@ public class PlaywrightManager {
      */
     private void checkLiepinLoginStatus(Page page) {
         try {
-            boolean isLoggedIn = checkIfLiepinLoggedIn();
-            // 如果登录状态发生变化（从未登录变为已登录）
-            Boolean previousStatus = loginStatus.get("liepin");
-            if (isLoggedIn && (previousStatus == null || !previousStatus)) {
-                onLiepinLoginSuccess();
-            }
+            observeLogin("liepin", checkIfLiepinLoggedIn(),
+                    () -> liepinLoginPrompt(page), this::onLiepinLoginSuccess);
         } catch (Exception e) {
             // 忽略检查过程中的异常，避免影响正常流程
             log.debug("检查猎聘平台登录状态时发生异常: {}", e.getMessage());
@@ -1672,46 +1402,34 @@ public class PlaywrightManager {
         log.debug("猎聘登录监控已恢复");
     }
 
-    /**
-     * 检查登录状态
-     *
-     * @param page     页面实例
-     * @param platform 平台名称
-     */
-    private void checkLoginStatus(Page page, String platform) {
+    private void checkBossLoginStatus(Page page) {
         try {
-            boolean isLoggedIn = false;
-            if (platform.equals("boss")) {
-                // 统一复用更稳健的Boss登录判断逻辑
-                isLoggedIn = checkIfLoggedIn();
-            }
-            // 如果登录状态发生变化（从未登录变为已登录）
-            Boolean previousStatus = loginStatus.get(platform);
-            if (isLoggedIn && (previousStatus == null || !previousStatus)) {
-                onLoginSuccess(platform);
-            }
+            observeLogin("boss", checkIfLoggedIn(), () -> {
+                if (page.isClosed()) return true;
+                Locator entry = page.locator("li.nav-sign a, .btns").first();
+                if (!isVisibleQuick(entry)) return false;
+                String text = entry.textContent(new Locator.TextContentOptions().setTimeout(LOCATOR_PROBE_TIMEOUT));
+                return text != null && text.contains("登录");
+            }, this::onBossLoginSuccess);
         } catch (Exception e) {
-            // 忽略检查过程中的异常，避免影响正常流程
-            log.debug("检查{}平台登录状态时发生异常: {}", platform, e.getMessage());
+            log.debug("检查 Boss 登录状态时发生异常: {}", e.getMessage());
         }
     }
 
-    /**
-     * 登录成功回调
-     *
-     * @param platform 平台名称
-     */
-    private void onLoginSuccess(String platform) {
-        log.info("{}平台登录成功", platform);
-
-        // 更新登录状态并通知（统一使用setLoginStatus方法）
-        setLoginStatus(platform, true);
-
-        // 登录成功时保存 Cookie 到数据库（仅 boss 平台）
-        if ("boss".equals(platform)) {
-            saveBossCookiesToDatabase("login success");
-            saveAuthState();
+    private void observeLogin(String platform, boolean authenticated, BooleanSupplier loginPrompt, Runnable onLogin) {
+        boolean connected = isLoggedIn(platform);
+        if (authenticated && !connected) {
+            onLogin.run();
+        } else if (!authenticated && connected && loginPrompt.getAsBoolean()) {
+            setLoginStatus(platform, false);
         }
+    }
+
+    private void onBossLoginSuccess() {
+        log.info("Boss 平台登录成功");
+        setLoginStatus("boss", true);
+        saveBossCookiesToDatabase("login success");
+        saveAuthState();
     }
 
     /**
@@ -1776,7 +1494,7 @@ public class PlaywrightManager {
                 }
                 // 其他平台如需也可启用（保留，但不强制）
                 if (bossPage != null && !bossMonitoringPaused) {
-                    checkLoginStatus(bossPage, "boss");
+                    checkBossLoginStatus(bossPage);
                 }
                 if (job51Page != null && !job51MonitoringPaused) {
                     check51jobLoginStatus(job51Page);
@@ -1857,10 +1575,11 @@ public class PlaywrightManager {
 
     /** Restore the private session snapshot before pages load; cookies are sufficient for Boss's login token. */
     private void restoreAuthState() {
-        if (!Files.isRegularFile(AUTH_STATE)) return;
+        Path authState = profileDirectory().resolve(AUTH_STATE_FILE);
+        if (!Files.isRegularFile(authState)) return;
         try {
             ObjectMapper mapper = new ObjectMapper();
-            JsonNode root = mapper.readTree(Files.readString(AUTH_STATE));
+            JsonNode root = mapper.readTree(Files.readString(authState));
             List<Cookie> cookies = new ArrayList<>();
             for (JsonNode value : root.path("cookies")) {
                 Cookie cookie = new Cookie(value.path("name").asText(), value.path("value").asText())
@@ -1899,12 +1618,13 @@ public class PlaywrightManager {
     /** Save the app-owned session snapshot. The file stays inside the private profile and is never logged. */
     private void saveAuthState() {
         if (context == null || browserClosed) return;
+        Path authState = profileDirectory().resolve(AUTH_STATE_FILE);
         try {
-            Path temporary = AUTH_STATE.resolveSibling(AUTH_STATE.getFileName() + ".tmp");
+            Path temporary = authState.resolveSibling(AUTH_STATE_FILE + ".tmp");
             context.storageState(new BrowserContext.StorageStateOptions().setPath(temporary));
-            Files.move(temporary, AUTH_STATE, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(temporary, authState, StandardCopyOption.REPLACE_EXISTING);
             try {
-                Files.setPosixFilePermissions(AUTH_STATE, PosixFilePermissions.fromString("rw-------"));
+                Files.setPosixFilePermissions(authState, PosixFilePermissions.fromString("rw-------"));
             } catch (UnsupportedOperationException ignored) { }
             log.info("已保存 Boss 私有登录态快照");
         } catch (Exception e) {
@@ -1954,7 +1674,7 @@ public class PlaywrightManager {
      * 但每个页面操作都会抛 TargetClosedError —— 投递任务卡死、按钮点了没反应。
      * 发起任务前先过一遍这里。
      */
-    public synchronized void ensureReady() {
+    public void ensureReady() {
         runOnPlaywright(this::ensureReadyInternal);
     }
 
@@ -1974,7 +1694,11 @@ public class PlaywrightManager {
             }
         }
         log.warn("浏览器不可用（已关闭或未初始化），正在重新初始化...");
-        // 旧对象已经失效，先清干净再重建，避免 init() 里的 isInitialized() 短路
+        resetBrowser();
+        initInternal();
+    }
+
+    private void resetBrowser() {
         try {
             if (playwright != null) {
                 playwright.close();
@@ -1989,8 +1713,14 @@ public class PlaywrightManager {
         job51Page = null;
         zhilianPage = null;
         browserClosed = false;
+        clearObservedLoginStatus();
+    }
+
+    private void clearObservedLoginStatus() {
+        loginStatus.forEach((platform, loggedIn) -> {
+            if (loggedIn) setLoginStatus(platform, false);
+        });
         loginStatus.clear();
-        init();
     }
 
     /**

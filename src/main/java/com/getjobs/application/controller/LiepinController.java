@@ -40,6 +40,11 @@ public class LiepinController {
     @Autowired
     private LiepinService liepinService;
 
+    @PostMapping("/login")
+    public ResponseEntity<Map<String, Object>> triggerLogin() {
+        return PlatformLogin.open(playwrightManager, playwrightManager::triggerLiepinLogin);
+    }
+
     /**
      * 检查登录状态
      * @return 登录状态信息

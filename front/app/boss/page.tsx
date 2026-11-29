@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import PageHeader from '@/app/components/PageHeader'
+import PlatformLoginButton from '@/app/components/PlatformLoginButton'
 import PlatformWorkspace from '@/app/components/PlatformWorkspace'
 import ExecutionAudit from '@/app/components/ExecutionAudit'
 import AnalysisContent from '@/app/boss/analysis/AnalysisContent'
@@ -118,7 +119,6 @@ export default function BossPage() {
   const [isLoggedIn, setIsLoggedIn] = useState(false)
   const [isDelivering, setIsDelivering] = useState(false)
   const [checkingLogin, setCheckingLogin] = useState(true)
-  const [openingLogin, setOpeningLogin] = useState(false)
   const [showLogoutDialog, setShowLogoutDialog] = useState(false)
   const [showSaveDialog, setShowSaveDialog] = useState(false)
   // title 可选：这个弹框既用于保存结果，也用于投递启动失败等提示
@@ -585,21 +585,6 @@ export default function BossPage() {
     }
   }
 
-  const handleOpenLogin = async () => {
-    if (!window.confirm('打开本项目的招聘浏览器供你手动登录，不填写账号或验证码，也不会开始投递。是否继续？')) return
-    setOpeningLogin(true)
-    try {
-      const response = await fetch(`${API_BASE}/api/boss/login`, { method: 'POST' })
-      const data = await response.json().catch(() => ({}))
-      setSaveResult({ success: response.ok && data.success === true, title: 'Boss 登录', message: data.message || '未能打开登录页，请检查本机浏览器驱动和后端日志。' })
-    } catch {
-      setSaveResult({ success: false, title: 'Boss 登录', message: '无法连接后端，尚未打开登录页。' })
-    } finally {
-      setOpeningLogin(false)
-      setShowSaveDialog(true)
-    }
-  }
-
   const handleStartDelivery = async () => {
     try {
       setIsDelivering(true)
@@ -687,23 +672,20 @@ export default function BossPage() {
           <Button asChild variant="outline" size="sm" className="rounded-full px-4 shadow">
             <Link href={platformReviewHref(BOSS_WORKSPACE.channel)}>{PLATFORM_REVIEW_LINK_LABEL}</Link>
           </Button>
-          {checkingLogin ? (
-            <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
-              <BiPlay className="mr-1" /> 检查登录中...
-            </Button>
-          ) : !isLoggedIn ? (
-            <Button size="sm" onClick={handleOpenLogin} disabled={loading || openingLogin || isDelivering} className="rounded-full px-4 shadow">
-              <BiPlay className="mr-1" /> {openingLogin ? '正在打开登录页…' : '打开 Boss 登录浏览器'}
-            </Button>
-          ) : isDelivering ? (
+          {isLoggedIn ? (
+            <span role="status" className="whitespace-nowrap text-xs text-muted-foreground">已连接</span>
+          ) : (
+            <PlatformLoginButton platform="boss" label="Boss" checking={checkingLogin} disabled={loading || isDelivering} />
+          )}
+          {isDelivering ? (
             <Button onClick={handleStopDelivery} size="sm" className="rounded-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-600 hover:to-rose-700 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
               <BiStop className="mr-1" /> 停止投递
             </Button>
-          ) : (
+          ) : isLoggedIn ? (
             <Button onClick={handleStartDelivery} disabled={loading} size="sm" className="rounded-full bg-gradient-to-r from-teal-500 to-green-500 hover:from-teal-600 hover:to-green-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
               <BiPlay className="mr-1" /> {config.debugger === 1 ? '开始扫描（不投递）' : '开始单岗核验'}
             </Button>
-          )}
+          ) : null}
           <Button onClick={() => setShowLogoutDialog(true)} disabled={loading} size="sm" className="rounded-full bg-gradient-to-r from-red-500 to-pink-500 hover:from-red-600 hover:to-pink-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
             <BiLogOut className="mr-1" /> 退出登录
           </Button>

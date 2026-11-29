@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import PageHeader from '@/app/components/PageHeader'
+import PlatformLoginButton from '@/app/components/PlatformLoginButton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import AnalysisContent from '@/app/51job/analysis/AnalysisContent'
 import { API_BASE } from '@/lib/api'
@@ -50,10 +51,6 @@ export default function Job51Page() {
   const [salaryDropdownOpen, setSalaryDropdownOpen] = useState(false)
 
   useEffect(() => {
-    if (!backendAvailable) {
-      setCheckingLogin(false)
-      return
-    }
     console.log('[51job] useEffect 开始执行')
     console.log('[51job] window:', typeof window)
     console.log('[51job] EventSource:', typeof EventSource)
@@ -121,7 +118,7 @@ export default function Job51Page() {
       console.log('[51job SSE] 🔌 关闭SSE连接')
       client.close()
     }
-  }, [backendAvailable])
+  }, [])
 
   // 点击外部关闭薪资下拉面板
   useEffect(() => {
@@ -410,23 +407,20 @@ export default function Job51Page() {
             <Button asChild variant="outline" size="sm" className="rounded-full px-4 shadow">
               <Link href={platformReviewHref('JOB51')}>{PLATFORM_REVIEW_LINK_LABEL}</Link>
             </Button>
-            {checkingLogin ? (
-              <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
-                <BiPlay className="mr-1" /> 检查登录中...
-              </Button>
-            ) : !isLoggedIn ? (
-              <Button size="sm" disabled className="rounded-full bg-gray-300 text-gray-600 cursor-not-allowed px-4 shadow">
-                <BiPlay className="mr-1" /> 请先登录51job
-              </Button>
-            ) : isDelivering ? (
+            {isLoggedIn ? (
+              <span role="status" className="whitespace-nowrap text-xs text-muted-foreground">已连接</span>
+            ) : (
+              <PlatformLoginButton platform="51job" label="51job" checking={checkingLogin} disabled={isDelivering} />
+            )}
+            {isDelivering ? (
               <Button onClick={handleStopDelivery} size="sm" className="rounded-full bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-600 hover:to-rose-700 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
                 <BiStop className="mr-1" /> 停止投递
               </Button>
-            ) : (
+            ) : isLoggedIn ? (
               <Button onClick={handleStartDelivery} size="sm" className="rounded-full bg-gradient-to-r from-teal-500 to-green-500 hover:from-teal-600 hover:to-green-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
                 <BiPlay className="mr-1" /> 开始投递
               </Button>
-            )}
+            ) : null}
             <Button onClick={() => setShowLogoutDialog(true)} size="sm" className="rounded-full bg-gradient-to-r from-red-500 to-pink-500 hover:from-red-600 hover:to-pink-600 text-white px-4 shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105">
               <BiLogOut className="mr-1" /> 退出登录
             </Button>
