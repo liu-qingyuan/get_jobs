@@ -6,7 +6,7 @@ type Receipt = Record<string, unknown>
 
 const taskStateLabel: Record<TaskState, string> = {
   PENDING: '待批准', APPROVED: '已批准', RUNNING: '执行中', NEEDS_INPUT: '待人工处理',
-  FAILED: '执行失败', UNKNOWN: '结果待核实', SUBMITTED: '已记录提交', COMPLETED: '已完成',
+  FAILED: '执行失败', UNKNOWN: '结果待核实', CONTACTED: '已首联（未投递）', SUBMITTED: '已记录提交', COMPLETED: '已完成',
 }
 
 function hasText(value: unknown): value is string {
@@ -65,6 +65,23 @@ export function projectOfferTodayAnalysis(state: Pick<WorkbenchState, 'candidate
   }
 }
 
+export function projectBossCycleSkips(state: Pick<WorkbenchState, 'candidates' | 'workflow'>) {
+  const cycles = state.workflow?.cycles
+  const jobs = state.candidates?.jobs
+  if (!Array.isArray(cycles) || !Array.isArray(jobs)) return []
+
+  const bossJobs = new Map(jobs.filter(job => job?.channel === 'BOSS').map(job => [job.id, job]))
+  return cycles.flatMap(cycle => {
+    if (!Array.isArray(cycle?.entries)) return []
+    return cycle.entries.flatMap(entry => {
+      if (entry?.status !== 'SKIP' || entry.taskId || entry.execution) return []
+      const job = bossJobs.get(entry.candidateId)
+      if (!job) return []
+      return [{ cycleId: cycle.id, candidateId: job.id, company: job.company, title: job.title, reason: entry.reason }]
+    })
+  })
+}
+
 export function projectExecutionAttempts(
   state: Pick<WorkbenchState, 'tasks' | 'scope'>,
   channel: PlatformDescriptor['channel'],
@@ -79,6 +96,9 @@ export function projectExecutionAttempts(
   }
 
   return state.tasks.filter(task => task?.channel === channel).map(task => {
+    const approval = channel === 'BOSS' ? task.bossMessageApproval : undefined
+    const boundApproval = approval && hasText(task.attemptId) &&
+      approval.taskId === task.id && approval.attemptId === task.attemptId ? approval : undefined
     const events = Array.isArray(task.events) ? task.events.filter(event =>
       hasText(event?.id) && hasText(event.type) && typeof event.message === 'string' &&
       [event.evidence, event.at, event.source].every(value => value == null || typeof value === 'string'),
@@ -99,6 +119,8 @@ export function projectExecutionAttempts(
     return {
       task,
       stateLabel: taskStateLabel[task.state] ?? task.state,
+      approvalSource: boundApproval?.source,
+      decision: boundApproval?.decision,
       events,
       eventError,
       claims,

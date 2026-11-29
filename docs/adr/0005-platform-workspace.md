@@ -21,7 +21,15 @@
    执行审计进入时读取一次 `GET /api/workbench/state?refreshMatching=false`，不做定时轮询；按 channel 过滤后把切片交给两个 section。该分支只读状态、不刷新匹配；默认 `/state` 保持既有刷新语义，旧 `/workbench` 的 3 秒轮询保留。`/state` 整体失败时两个 section 显示同一读取错误并可重试，单个 section 投影失败只影响自身。
 5. **数据口径**：OfferToday/JobsDB 的“投递分析”分列候选、任务、已记录提交、已核实送达，不合并计数；JobsDB 的 task/attempt 与原生账本只按相等的 attemptId 关联，没有 attemptId 的旧 `ORIGINAL_LEDGER`/`DIRECT_FROZEN_CLI` 行保持未关联，禁止按 jobId 或时间猜测。送达按 ADR 0004 分项映射，账本状态不冒充送达。
 6. **登录与 profile**：只保留一个活跃实例；Boss/Liepin/51job/Zhilian 都提供可见登录入口。Liepin 新增 `POST /api/liepin/login` + trigger；51job/智联的既有 trigger 先 `ensureReady`；前端“请先登录”改为可点击。OfferToday/JobsDB 的显式连接分别走 `POST /api/workbench/offertoday/connect` 和 `POST /api/workbench/jobsdb/login`。profile 被占用时只读诊断并返回 409 + `reason: PROFILE_IN_USE`；owner PID 可读时附带，不可读时省略，不阻塞 409。不自动杀进程、不自动清锁；需要并行时只能显式换独立 `browser.user-data-dir` 并重新登录。
-7. **UI 调本机 CLI 的边界**：浏览器不直接 spawn；统一走同源后端 API，由后端按渠道白名单、结构化参数、现有 Runner 锁和超时调用 CLI。允许连接/登录、只读发现、历史/状态查询；不得从 Shell 的挂载、轮询、切 tab 或重试中自动 apply/contact/upload/send。联系、申请、上传和人工报告仍只经显式高级/执行审计动作。
+7. **UI 调本机 CLI 的边界**：浏览器不直接 spawn；统一走同源后端 API，由后端按渠道白名单、结构化参数、现有 Runner 锁和超时调用 CLI。允许连接/登录、只读发现、历史/状态查询；不得从 Shell 的挂载、轮询、切 tab 或重试中自动 apply/contact/upload/send。手动联系、申请、上传和人工报告仍只经显式高级/执行审计动作。
+
+### 2026-11-29 · Boss 自动首联
+
+显式启动 cycle 且当前 scope 明确授权 `CONTACT`，是 Boss 自动首联的唯一授权来源。符合 `AUTO_CONTACT` 条件的任务使用范围策略核准，招呼语审批记录为 `AUTO_POLICY`。手动任务和旧入口仍须人工核准。
+
+工作台编排与平台执行、投递归属遵循 [ADR 0004](0004-platform-owned-delivery.md)。有效首联回执对应 `CONTACTED`，该状态仅表示首联完成。CV 送达及 `SUBMITTED` 仍须各自对应的证据。
+
+第一阶段的自动首联仅适用于 Boss 文本 `CONTACT`。Liepin、51job、Zhilian、OfferToday 和 JobsDB 沿用各自的既有路径。已有外发能力边界继续适用，真实 Boss 端到端首联待人工验收。
 
 ## 后果与替代
 

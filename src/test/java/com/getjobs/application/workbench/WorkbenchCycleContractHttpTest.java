@@ -3,6 +3,11 @@ package com.getjobs.application.workbench;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.getjobs.worker.boss.Boss;
+import com.getjobs.worker.manager.PlaywrightManager;
+import com.getjobs.worker.service.BossJobService;
+import com.microsoft.playwright.Locator;
+import com.microsoft.playwright.Page;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -25,6 +30,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -188,6 +195,84 @@ class WorkbenchCycleContractHttpTest {
                 """.formatted(json.writeValueAsString(OFFER_URL), json.writeValueAsString(JD),
                         json.writeValueAsString(Path.of("src/test/resources/jobsdb").toAbsolutePath().toString()), json.writeValueAsString(JD)));
         return List.of("python3", script.toString());
+    }
+
+    @Test void bossCycleUsesRealContactEffectAndRecordsExactlyOneBoundContact() throws Exception {
+        var prefix = fake(); var service = service("BOSS", prefix);
+        var browser = mock(PlaywrightManager.class);
+        when(browser.profileDirectory()).thenReturn(root.resolve("synthetic-profile"));
+        var boss = mock(BossJobService.class);
+        when(boss.firstContact(any(), any())).thenAnswer(invocation -> {
+            Boss.FirstContactRequest request = invocation.getArgument(0);
+            assertEquals(BOSS_GREETING, request.approvedMessage());
+            Boss.FirstContactGate gate = invocation.getArgument(1);
+            gate.beforeClaim(pageWithAccount());
+            return new Boss.FirstContactOutcome("claimed", "confirmed with evidence", "not attempted",
+                    Boss.CONTACT_MODE_APPROVED_MESSAGE, "已发送\n\n" + BOSS_GREETING, "");
+        });
+
+        var callbackHttp = new AtomicReference<MockMvc>(); var callback = callback(callbackHttp);
+        try (var runner = runner(service, prefix, callback)) {
+            runner.setBossSingleJobEffect(new BossContactEffect(browser, boss, json, root.resolve("attempts"), service));
+            var http = http(service, runner); callbackHttp.set(http);
+            post(http, "/cycles", setup(http, "BOSS")); idle(runner);
+
+            var state = state(http);
+            assertEquals(1, state.path("tasks").size(), state::toPrettyString);
+            var task = state.at("/tasks/0");
+            var cycle = state.at("/workflow/cycles/0");
+            var approval = task.path("bossMessageApproval");
+            var receipt = task.path("contactReceipt");
+            assertEquals("COMPLETED", cycle.path("status").asText(), cycle::toPrettyString);
+            assertEquals("CONTACTED", cycle.at("/entries/0/status").asText());
+            assertEquals(task.path("id"), cycle.at("/entries/0/taskId"));
+            assertEquals("CONTACTED", task.path("state").asText(), task::toPrettyString);
+            assertTrue(task.path("autoApply").asBoolean());
+            assertEquals("SCOPE_POLICY", task.path("approvalSource").asText());
+            assertEquals("AUTO_POLICY", approval.path("source").asText());
+            assertEquals("AUTO_CONTACT", approval.path("decision").asText());
+            assertEquals(1, task.path("bossMessageApprovals").size());
+            assertEquals(task.path("id"), approval.path("taskId"));
+            assertEquals(task.path("id"), task.path("attemptId"));
+            assertEquals(task.path("attemptId"), approval.path("attemptId"));
+            assertEquals(task.path("attemptId"), task.path("claimedAttemptId"));
+            assertEquals(task.path("attemptId"), receipt.path("attemptId"));
+            assertEquals(task.path("platformJobId"), receipt.path("jobId"));
+            assertEquals(approval.path("approvalId"), receipt.path("bossMessageApprovalId"));
+            assertEquals(WorkbenchService.hash(BOSS_GREETING.getBytes(StandardCharsets.UTF_8)), receipt.path("initialMessageSha256").asText());
+            assertEquals(Boss.CONTACT_MODE_APPROVED_MESSAGE, receipt.path("contactMode").asText());
+            assertEquals("已发送\n\n" + BOSS_GREETING, receipt.path("platformConfirmation").asText());
+            assertFalse(receipt.path("proof").asText().isBlank());
+
+            var claims = state.at("/scope/authorizations").valueStream().filter(a ->
+                    a.path("taskId").equals(task.path("id")) && a.path("status").asText().equals("CONSUMED")).toList();
+            assertEquals(1, claims.size(), "Exactly one consumed outbound stage");
+            var claim = claims.getFirst();
+            assertFalse(task.path("outboundClaim").asText().isBlank());
+            assertEquals(task.path("outboundClaim"), claim.path("id"));
+            assertEquals(task.path("attemptId"), claim.path("attemptId"));
+            assertEquals("CONTACT", claim.at("/request/action").asText());
+            assertEquals(1, state.at("/scope/usage/outbound").asInt());
+            assertEquals(1, task.path("events").valueStream().filter(e -> e.path("type").asText().equals("SUBMITTING")).count());
+            assertEquals(1, task.path("events").valueStream().filter(e -> e.path("type").asText().equals("CONTACTED")).count());
+            assertFalse(task.has("cvClaim"));
+            assertFalse(task.has("cvReceipt"));
+            assertFalse(task.has("receipt"));
+            verify(boss, times(1)).firstContact(any(), any());
+            assertFalse(Files.exists(root.resolve("effects")), "The Python fixture must not dispatch CONTACT");
+        } finally { callback.stop(0); }
+    }
+
+    private Page pageWithAccount() {
+        var page = mock(Page.class);
+        var figures = mock(Locator.class);
+        var figure = mock(Locator.class);
+        when(page.locator("li.nav-figure, .nav-figure")).thenReturn(figures);
+        when(figures.count()).thenReturn(1);
+        when(figures.nth(0)).thenReturn(figure);
+        when(figure.isVisible()).thenReturn(true);
+        when(figure.innerText()).thenReturn("fixture-account");
+        return page;
     }
 
     @Test void bossReviewKeepsTheReasonAndSuggestionWithoutPreparingOrDispatching() throws Exception {
@@ -710,7 +795,7 @@ class WorkbenchCycleContractHttpTest {
              var workers = Executors.newVirtualThreadPerTaskExecutor()) {
             var http = http(service, runner); callbackHttp.set(http);
             input = setup(http, channel, channel.equals("JOBSDB") ? answerBank() : null);
-            post(http, "/cycles", input);
+            var started = post(http, "/cycles", input);
             await().atMost(Duration.ofSeconds(10)).until(() -> Files.exists(root.resolve("held")));
             taskId = Files.readString(root.resolve("held"));
             String id = taskId;
@@ -722,6 +807,16 @@ class WorkbenchCycleContractHttpTest {
                 assertEquals(409, start.get(5, TimeUnit.SECONDS)); assertEquals(409, cycle.get(5, TimeUnit.SECONDS));
             } finally { Files.writeString(root.resolve("release"), "continue"); }
             idle(runner);
+            if (channel.equals("BOSS") && outcome.equals("UNKNOWN")) {
+                var before = state(http);
+                assertOneAttemptAndClaimPerStage(before, "UNKNOWN");
+                var resume = "/cycles/" + started.path("id").asText() + "/resume";
+                post(http, resume, json.createObjectNode().put("scopeVersion", 1)); idle(runner);
+                var after = state(http);
+                assertOneAttemptAndClaimPerStage(after, "UNKNOWN");
+                assertEquals(taskId, after.at("/tasks/0/id").asText());
+                assertEquals(before.at("/tasks/0/outboundClaim"), after.at("/tasks/0/outboundClaim"));
+            }
             Files.writeString(root.resolve("alias"), "rediscover using a tracking alias");
             post(http, "/cycles", input); idle(runner);
             var state = state(http); assertOneAttemptAndClaimPerStage(state, outcome);

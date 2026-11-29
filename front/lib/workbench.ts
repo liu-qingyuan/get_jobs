@@ -5,7 +5,7 @@ export type Language = 'zh' | 'en'
 export type TaskKind = 'APPLICATION' | 'RESUME' | 'GAP' | 'CHECK'
 export type Channel = 'OFFICIAL' | 'JOBSDB' | 'BOSS' | 'OFFERTODAY'
 export type Direction = 'AI_APPLICATION' | 'ML' | 'EMBODIED'
-export type TaskState = 'PENDING' | 'APPROVED' | 'RUNNING' | 'NEEDS_INPUT' | 'FAILED' | 'UNKNOWN' | 'SUBMITTED' | 'COMPLETED'
+export type TaskState = 'PENDING' | 'APPROVED' | 'RUNNING' | 'NEEDS_INPUT' | 'FAILED' | 'UNKNOWN' | 'CONTACTED' | 'SUBMITTED' | 'COMPLETED'
 export type EventType = 'PROGRESS' | 'NEEDS_INPUT' | 'FAILED' | 'SUBMITTING' | 'SUBMITTED' | 'EMPLOYER_STATUS' | 'CONTACTED' | 'CV_DELIVERED'
 
 export interface Fact {
@@ -84,7 +84,8 @@ export interface BossMessageApproval {
   message: string
   messageSha256: string
   approvedAt: string
-  source: 'USER_REVIEW'
+  source: 'USER_REVIEW' | 'AUTO_POLICY'
+  decision?: 'AUTO_CONTACT'
 }
 
 export interface BossMessageDraft {

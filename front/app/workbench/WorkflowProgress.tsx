@@ -3,7 +3,7 @@
 import { Button } from '@/components/ui/button'
 import { type WorkbenchState, workbenchJson } from '@/lib/workbench'
 
-const names: Record<string, string> = { RUNNING: '正在连续推进', CHECKPOINT: '已暂停在安全断点', PAUSED: '范围 / 预算暂停', EXCEPTION: '逐岗例外待处理', PREPARED: '仅准备完成 · 未发送', COMPLETED: '本轮处理结束', UNKNOWN: '外发结果未知 · 禁止重投', SUBMITTED: '对应投递回执已登记', NEEDS_INPUT: '已知未外发 · 需处理例外', FAILED: '已知未外发 · 执行失败', APPROVED: '策略核准 · 尚未开始', PENDING: '待准备' }
+const names: Record<string, string> = { RUNNING: '正在连续推进', CHECKPOINT: '已暂停在安全断点', PAUSED: '范围 / 预算暂停', EXCEPTION: '逐岗例外待处理', PREPARED: '仅准备完成 · 未发送', COMPLETED: '本轮处理结束', UNKNOWN: '外发结果未知 · 禁止重投', CONTACTED: '已首联 · CV 未尝试', SUBMITTED: '对应投递回执已登记', NEEDS_INPUT: '已知未外发 · 需处理例外', FAILED: '已知未外发 · 执行失败', REVIEW: '待人工处理', SKIP: '已跳过', APPROVED: '策略核准 · 尚未开始', PENDING: '待准备' }
 const stages: Record<string, string> = { DISCOVER: '只读发现', MATCH: '有依据匹配', PREPARE: '可证实备料', DISPATCH: '独占逐岗执行' }
 type Props = { state: WorkbenchState; working: boolean; act: (label: string, request: () => Promise<unknown>) => Promise<void> }
 

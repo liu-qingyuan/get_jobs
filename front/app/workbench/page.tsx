@@ -35,7 +35,7 @@ const kindName: Record<TaskKind, string> = { APPLICATION: '岗位申请', RESUME
 const channelName: Record<Channel, string> = { OFFICIAL: '公司官网', JOBSDB: 'JobsDB', BOSS: 'Boss', OFFERTODAY: 'OfferToday HK' }
 const stateName: Record<TaskState, string> = {
   PENDING: '待批准', APPROVED: '已批准', RUNNING: '执行中', NEEDS_INPUT: '待人工处理',
-  FAILED: '执行失败', UNKNOWN: '提交结果未知', SUBMITTED: '已记录回执', COMPLETED: '已完成',
+  FAILED: '执行失败', UNKNOWN: '提交结果未知', CONTACTED: '已首联（未投递）', SUBMITTED: '已记录回执', COMPLETED: '已完成',
 }
 const alertStates: TaskState[] = ['NEEDS_INPUT', 'FAILED', 'UNKNOWN']
 const resumeInstruction = '仅产出待人工审核的简历草稿；不得自行批准、投递或声称已导出 PDF。'

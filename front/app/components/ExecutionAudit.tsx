@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
-import { projectExecutionAttempts } from '@/lib/execution-audit'
+import { projectBossCycleSkips, projectExecutionAttempts } from '@/lib/execution-audit'
 import { projectJobsDbDelivery, projectJobsDbLedger } from '@/lib/jobsdb-workspace'
 import { reviewChannelLabel } from '@/lib/review-cards'
 import { workbenchGet, type Task, type WorkbenchState } from '@/lib/workbench'
@@ -17,10 +17,11 @@ export interface ExecutionAuditProps {
 }
 
 type Attempt = ReturnType<typeof projectExecutionAttempts>[number]
-type AuditSnapshot = Pick<WorkbenchState, 'tasks' | 'scope' | 'jobsdbAttempts' | 'platforms'>
+type AuditSnapshot = Pick<WorkbenchState, 'tasks' | 'scope' | 'jobsdbAttempts' | 'platforms' | 'candidates' | 'workflow'>
 type LegacyAttempt = WorkbenchState['jobsdbAttempts'][number]
-type AttemptsData = { snapshot: AuditSnapshot; attempts: Attempt[]; legacy: LegacyAttempt[] }
+type AttemptsData = { snapshot: AuditSnapshot; attempts: Attempt[]; legacy: LegacyAttempt[]; skips: ReturnType<typeof projectBossCycleSkips> }
 type LedgerData = ReturnType<typeof projectJobsDbLedger>
+const approvalSourceLabel = { AUTO_POLICY: 'AUTO_POLICY（自动首联）', USER_REVIEW: 'USER_REVIEW（人工核准）' }
 type AuditRead<T> =
   | { status: 'loading' }
   | { status: 'error'; message: string }
@@ -53,6 +54,7 @@ export default function ExecutionAudit({ channel }: ExecutionAuditProps) {
         snapshot,
         attempts: projectExecutionAttempts(snapshot, channel),
         legacy: channel === 'JOBSDB' ? snapshot.jobsdbAttempts.filter(attempt => typeof attempt?.id === 'string') : [],
+        skips: channel === 'BOSS' ? projectBossCycleSkips(snapshot) : [],
       })))
       if (loadLedger) setLedger(readSection(() => projectJobsDbLedger(snapshot)))
     } catch (error) {
@@ -116,6 +118,16 @@ export default function ExecutionAudit({ channel }: ExecutionAuditProps) {
                   onUpdate={next => updateTask(selected.task, next)} />}
               </section> : <p className="text-sm text-muted-foreground">选择一条尝试查看执行记录。</p>}
             </div>}
+          {read.data.skips.length > 0 && <details className="mt-4 border-t pt-3 text-sm">
+            <summary className="cursor-pointer font-medium">已跳过的岗位（未创建任务）</summary>
+            <ul className="mt-2 max-h-72 space-y-2 overflow-y-auto">
+              {read.data.skips.map(({ cycleId, candidateId, title, company, reason }) => <li key={`${cycleId}:${candidateId}`} className="rounded-md bg-muted/50 p-2">
+                <p>{company} · {title} · SKIP</p>
+                {reason && <p className="whitespace-pre-wrap break-words">{reason}</p>}
+                <p className="break-all text-xs text-muted-foreground">轮次 {cycleId}</p>
+              </li>)}
+            </ul>
+          </details>}
           {read.data.legacy.length > 0 && <div className={read.data.attempts.length ? 'mt-5 border-t pt-4' : ''}>
             <h3 className="font-medium">旧工作台执行记录</h3>
             <ul className="mt-2 max-h-72 space-y-2 overflow-y-auto">
@@ -164,9 +176,10 @@ function JobsDbLedger({ read, reload }: { read: AuditRead<LedgerData>; reload: (
 }
 
 function AttemptEvidence({ attempt }: { attempt: Attempt }) {
-  const { task, stateLabel, claims, claimError, events, eventError, receipts } = attempt
+  const { task, stateLabel, approvalSource, decision, claims, claimError, events, eventError, receipts } = attempt
   const jobsDb = task.channel === 'JOBSDB'
   const jobId = jobsDb ? task.jobId : task.platformJobId
+  const approvalLabel = approvalSource && approvalSourceLabel[approvalSource]
   return <>
     <div>
       <h3 className="text-lg font-semibold">{task.title}</h3>
@@ -174,6 +187,8 @@ function AttemptEvidence({ attempt }: { attempt: Attempt }) {
       <p className="break-all text-xs text-muted-foreground">
         Task {task.id} · Attempt {task.attemptId || '未绑定'}{jobId && ` · 岗位 ID ${jobId}`}
       </p>
+      {approvalLabel && <p className="text-sm">审批来源：{approvalLabel}</p>}
+      {decision && <p className="text-sm">决策：{decision}</p>}
       {task.updatedAt && <p className="text-xs text-muted-foreground">更新 {task.updatedAt}</p>}
     </div>
     <div>
@@ -196,7 +211,7 @@ function AttemptEvidence({ attempt }: { attempt: Attempt }) {
     {jobsDb ? <JobsDbAttemptReceipts task={task} stateLabel={stateLabel} /> : <div>
       <h4 className="font-medium">回执</h4>
       <Receipt label="联系" receipt={receipts.contact} recorded={!!task.contactReceipt} />
-      <Receipt label="简历送达" receipt={receipts.cv} recorded={!!task.cvReceipt} />
+      {task.state !== 'CONTACTED' && <Receipt label="简历送达" receipt={receipts.cv} recorded={!!task.cvReceipt} />}
     </div>}
     <div>
       <h4 className="font-medium">{task.attemptId ? '执行事件' : '任务事件（旧记录）'}</h4>

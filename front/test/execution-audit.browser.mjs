@@ -20,16 +20,29 @@ const unknown = {
   title: '待核实岗位', state: 'UNKNOWN', outboundClaim: 'claim-1',
   events: [{ id: 'event-1', type: 'PROGRESS', message: '合成退出证据', evidence: '仅供测试的运行凭证', source: 'agent' }],
 }
+const contacted = {
+  ...task, id: 'contact-task', attemptId: 'contact-attempt', platformJobId: 'contact-job',
+  title: '自动首联岗位', state: 'CONTACTED', outboundClaim: 'contact-claim', claimedAttemptId: 'contact-attempt',
+  bossMessageApproval: {
+    taskId: 'contact-task', attemptId: 'contact-attempt', source: 'AUTO_POLICY', decision: 'AUTO_CONTACT', messageSha256: 'auto-body-hash',
+  },
+  contactReceipt: {
+    jobId: 'contact-job', attemptId: 'contact-attempt', contactMode: 'APPROVED_MESSAGE',
+    initialMessageSha256: 'auto-body-hash', proof: '合成首联回执',
+  },
+}
 const needsInput = { ...task, id: 'needs-input', attemptId: 'needs-input', title: '待处理策略岗位', state: 'NEEDS_INPUT' }
 const manualTask = { ...task, id: 'legacy-task', attemptId: undefined, title: '旧人工岗位', packageId: undefined }
 const approval = {
   taskId: task.id, attemptId: task.attemptId, platformJobId: task.platformJobId,
-  version: 1, message: '您好，  这是一条合成招呼。\n第二行。 ', messageSha256: 'approved-body-hash',
+  version: 1, source: 'USER_REVIEW', message: '您好，  这是一条合成招呼。\n第二行。 ', messageSha256: 'approved-body-hash',
 }
 const snapshot = {
-  tasks: [unknown, task, needsInput, manualTask, { ...task, id: 'foreign-task', channel: 'OFFERTODAY', title: '其他渠道岗位' }],
+  tasks: [unknown, contacted, task, needsInput, manualTask, { ...task, id: 'foreign-task', channel: 'OFFERTODAY', title: '其他渠道岗位' }],
   scope: { authorizations: [{
     id: 'claim-1', taskId: unknown.id, attemptId: unknown.attemptId, status: 'CONSUMED', request: { action: 'CONTACT' },
+  }, {
+    id: 'contact-claim', taskId: contacted.id, attemptId: contacted.attemptId, status: 'CONSUMED', request: { action: 'CONTACT' },
   }] },
   platforms: { jobsdbError: '合成原账本错误' },
   candidates: { jobs: [{ title: task.title, analysis: { verdictReasons: ['仅供测试的审核建议'] } }] },
@@ -96,6 +109,14 @@ try {
   assert.deepEqual(reads(), [{ method: 'GET', path: statePath, body: null }])
   assert.deepEqual(writes(), [])
 
+  await openAttempt('自动首联岗位')
+  const detail = audit.getByRole('region', { name: '执行尝试详情' })
+  await detail.getByText('已首联（未投递）', { exact: true }).waitFor()
+  await detail.getByText('审批来源：AUTO_POLICY（自动首联）', { exact: true }).waitFor()
+  await detail.getByText('决策：AUTO_CONTACT', { exact: true }).waitFor()
+  await detail.getByText('联系回执', { exact: true }).waitFor()
+  assert.equal(await detail.getByText(/已记录提交|简历已送达|简历送达回执/).count(), 0)
+
   await openAttempt('旧人工岗位')
   assert.ok((await audit.getByLabel('事件类型').locator('option').allTextContents()).includes('进展'))
   await openAttempt('待处理策略岗位')
@@ -113,6 +134,7 @@ try {
   })
   await approve.click()
   await audit.getByText(/已核准 v1/).first().waitFor()
+  await detail.getByText('审批来源：USER_REVIEW（人工核准）', { exact: true }).waitFor()
   assert.deepEqual(writes(), [{ method: 'POST', path: '/api/workbench/boss/approve-message', body: {
     taskId: task.id, message: approval.message,
   } }])

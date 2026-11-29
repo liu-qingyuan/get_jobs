@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { projectExecutionAttempts } from '../lib/execution-audit.ts'
+import { projectBossCycleSkips, projectExecutionAttempts } from '../lib/execution-audit.ts'
 
 const task = {
   id: 'boss-task', attemptId: 'boss-attempt', channel: 'BOSS', kind: 'APPLICATION',
@@ -62,6 +62,56 @@ test('exposes bound contact and CV evidence separately, with no CV inference fro
   assert.equal(project({ contactReceipt: contact, observedExecutionContext: { conversationId: 'other' } }).receipts.contact, undefined)
   const autoGreeting = { ...contact, contactMode: 'PLATFORM_AUTO_GREETING', initialMessageSha256: undefined }
   assert.equal(project({ contactReceipt: autoGreeting }).receipts.contact, autoGreeting)
+})
+
+test('shows automatic first contact separately from manual approval and submission', () => {
+  const autoApproval = { ...task.bossMessageApproval, source: 'AUTO_POLICY', decision: 'AUTO_CONTACT' }
+  const contacted = { ...task, state: 'CONTACTED', bossMessageApproval: autoApproval, contactReceipt: contact, cvClaim: undefined }
+  const [automatic, unknown, manual] = projectExecutionAttempts({
+    tasks: [contacted, { ...contacted, state: 'UNKNOWN', contactReceipt: undefined },
+      { ...task, bossMessageApproval: { ...task.bossMessageApproval, source: 'USER_REVIEW' } }],
+    scope: { authorizations: [grant] },
+  }, 'BOSS')
+
+  assert.equal(automatic.approvalSource, 'AUTO_POLICY')
+  assert.equal(automatic.decision, 'AUTO_CONTACT')
+  assert.equal(automatic.stateLabel, '已首联（未投递）')
+  assert.deepEqual(automatic.receipts, { contact, cv: undefined })
+  assert.equal(automatic.claims.find(claim => claim.action === 'SEND_CV').id, undefined)
+  assert.equal(unknown.approvalSource, 'AUTO_POLICY')
+  assert.equal(unknown.decision, 'AUTO_CONTACT')
+  assert.equal(unknown.stateLabel, '结果待核实')
+  assert.deepEqual(unknown.receipts, { contact: undefined, cv: undefined })
+  assert.equal(manual.approvalSource, 'USER_REVIEW')
+  assert.equal(manual.decision, undefined)
+
+  const [mismatched] = projectExecutionAttempts({
+    tasks: [{ ...contacted, bossMessageApproval: { ...autoApproval, attemptId: 'old-attempt' } }],
+    scope: { authorizations: [grant] },
+  }, 'BOSS')
+  assert.equal(mismatched.approvalSource, undefined)
+  assert.equal(mismatched.decision, undefined)
+})
+
+test('shows Boss cycle skips without fabricating execution attempts', () => {
+  const state = {
+    tasks: [],
+    scope: { authorizations: [] },
+    candidates: { jobs: [
+      { id: 'boss-job', channel: 'BOSS', company: '合成公司', title: '已跳过岗位' },
+      { id: 'other-job', channel: 'OFFERTODAY', title: '其他平台岗位' },
+    ] },
+    workflow: { cycles: [{ id: 'cycle-1', entries: [
+      { candidateId: 'boss-job', status: 'SKIP', reason: '范围不符' },
+      { candidateId: 'boss-job', status: 'SKIP', taskId: 'existing-task' },
+      { candidateId: 'boss-job', status: 'REVIEW' },
+      { candidateId: 'other-job', status: 'SKIP' },
+    ] }] },
+  }
+  assert.deepEqual(projectBossCycleSkips(state), [
+    { cycleId: 'cycle-1', candidateId: 'boss-job', company: '合成公司', title: '已跳过岗位', reason: '范围不符' },
+  ])
+  assert.deepEqual(projectExecutionAttempts(state, 'BOSS'), [])
 })
 
 test('keeps legacy task records and isolates unavailable claims or unrelated projections', () => {
