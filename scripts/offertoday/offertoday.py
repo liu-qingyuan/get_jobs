@@ -97,10 +97,25 @@ class ExistingBrowserAdapter:
         self.workspace, self.session = Path(workspace).resolve(), session
 
     def _cli(self, *args, timeout=45):
+        command = ['playwright-cli', '--json', f'-s={self.session}', *args]
+        options = {'cwd': self.workspace, 'env': {**os.environ, 'NO_UPDATE_NOTIFIER': '1'}, 'text': True}
         try:
-            result = subprocess.run(['playwright-cli', '--json', f'-s={self.session}', *args], cwd=self.workspace,
-                                    env={**os.environ, 'NO_UPDATE_NOTIFIER': '1'}, capture_output=True,
-                                    text=True, timeout=timeout)
+            if args[0] == 'attach':
+                with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **options) as child:
+                    try:
+                        stdout, _ = child.communicate(timeout=timeout)
+                    except subprocess.TimeoutExpired:
+                        # Playwright forwards SIGTERM to its detached relay while approval is pending.
+                        child.terminate()
+                        try:
+                            child.communicate(timeout=16)  # Allow the relay's 15-second shutdown watchdog.
+                        except subprocess.TimeoutExpired:
+                            child.kill()
+                            child.communicate()
+                        raise
+                    result = subprocess.CompletedProcess(command, child.returncode, stdout)
+            else:
+                result = subprocess.run(command, **options, capture_output=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise BrowserBlocked('Playwright CLI unavailable or timed out; verify manually') from exc
         if len(result.stdout) > 300_000 or result.returncode:

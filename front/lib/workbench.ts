@@ -363,6 +363,12 @@ export async function workbenchJson<T>(path: string, method: 'POST' | 'DELETE', 
   return method === 'DELETE' || response.status === 204 ? undefined as T : (await response.json()) as T
 }
 
+export async function connectOfferToday(): Promise<void> {
+  const response = await request(`${root}/offertoday/connect`, { method: 'POST', mode: 'same-origin' })
+  const result = await response.json()
+  if (result?.status !== 'ATTACHED') throw new Error('OfferToday 未确认 Chrome 附着。')
+}
+
 export async function workbenchUpload(form: FormData): Promise<Resume> {
   return (await (await request(`${root}/resumes`, { method: 'POST', body: form })).json()) as Resume
 }

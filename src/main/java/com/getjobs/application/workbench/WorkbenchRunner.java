@@ -470,6 +470,46 @@ public final class WorkbenchRunner implements AutoCloseable {
         }
     }
 
+    /** Attaches existing Chrome through the channel CLI without creating a workbench task. */
+    public synchronized ObjectNode connectOfferToday() {
+        if (closed || offerTodayCommand.isEmpty()) throw new WorkbenchException(409, "请先配置 OfferToday 连接脚本");
+        if (!busy.compareAndSet(false, true)) throw new WorkbenchException(409, "工作台正在执行其他操作，暂不能附着 Chrome");
+        Path output = null;
+        try {
+            output = Files.createTempFile(service.store.root, "offertoday-connect-", ".json");
+            var arguments = new ArrayList<>(offerTodayCommand);
+            arguments.add("connect");
+            var child = spawn(new ProcessBuilder(arguments).redirectOutput(output.toFile())
+                    .redirectError(ProcessBuilder.Redirect.DISCARD));
+            child.getOutputStream().close();
+            // The CLI allows up to 60 seconds for operator approval and 20 for verification.
+            if (!child.waitFor(Math.min(timeoutSeconds, 90), TimeUnit.SECONDS))
+                throw new WorkbenchException(409, "OfferToday 附着超时，请检查 Chrome 扩展的授权提示");
+            if (child.exitValue() == 0 && Files.size(output) <= 4096) {
+                var result = service.json.readTree(Files.readString(output));
+                if (result != null && "connected".equals(result.path("status").asText())
+                        && result.path("session").isTextual() && !result.path("session").asText().isBlank())
+                    return service.json.createObjectNode().put("status", "ATTACHED");
+            }
+            throw new WorkbenchException(409, "OfferToday 未确认 Chrome 附着，请检查扩展及本机 Playwright CLI");
+        } catch (WorkbenchException e) { throw e; }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new WorkbenchException(409, "OfferToday 附着已中断");
+        } catch (Exception e) { throw new WorkbenchException(409, "OfferToday 附着失败，请检查本机连接脚本"); }
+        finally {
+            try {
+                releaseProcess();
+                busy.set(false);
+            } finally {
+                if (output != null) {
+                    try { Files.deleteIfExists(output); }
+                    catch (java.io.IOException ignored) { /* Best-effort deletion of private CLI output. */ }
+                }
+            }
+        }
+    }
+
     public synchronized ObjectNode discoverOfferToday() {
         if (closed || offerTodayCommand.isEmpty()) throw new WorkbenchException(409, "请先配置 OfferToday 脚本及已授权的现有浏览器连接");
         if (!busy.compareAndSet(false, true)) throw new WorkbenchException(409, "已有执行任务运行中，暂不能读取 OfferToday");

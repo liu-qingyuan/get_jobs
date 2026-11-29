@@ -20,3 +20,9 @@ export const BOSS_WORKSPACE = {
   channel: 'BOSS',
   sections: ['config', 'analysis', 'review', 'audit'],
 } as const satisfies PlatformDescriptor
+
+export const OFFERTODAY_WORKSPACE = {
+  href: '/offertoday',
+  channel: 'OFFERTODAY',
+  sections: ['config', 'analysis', 'review', 'audit'],
+} as const satisfies PlatformDescriptor

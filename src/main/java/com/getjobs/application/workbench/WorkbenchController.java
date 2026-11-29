@@ -64,6 +64,7 @@ public class WorkbenchController {
     @GetMapping("/facts/{id}/history") public ObjectNode factHistory(@PathVariable String id) { return service.factHistory(id); }
     @DeleteMapping("/facts/{id}") public Map<String, Boolean> delete(@PathVariable String id) { service.deleteFact(id); return Map.of("deleted", true); }
     @PostMapping("/import/preview") public ObjectNode preview() { return service.importPreview(); }
+    @PostMapping("/offertoday/connect") public ObjectNode connectOfferToday() { return runner.connectOfferToday(); }
     @PostMapping("/offertoday/discover") public ObjectNode discoverOfferToday() { return runner.discoverOfferToday(); }
     @PostMapping("/jobsdb/apply") public ObjectNode applyJobsDbSingle(@RequestBody ObjectNode input) { return runner.applyJobsDbSingle(input); }
     @PostMapping(value="/resumes", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)

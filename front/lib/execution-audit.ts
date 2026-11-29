@@ -22,14 +22,16 @@ function boundReceipt(task: Task, receipt?: Receipt): receipt is Receipt {
 function projectReceipts(task: Task) {
   const contact = task.contactReceipt
   const cv = task.cvReceipt
-  const approval = task.bossMessageApproval
+  const offerToday = task.channel === 'OFFERTODAY'
+  const approval = offerToday ? undefined : task.bossMessageApproval
   const messageHash = approval
     ? approval.taskId === task.id && approval.attemptId === task.attemptId && approval.messageSha256
     : task.snapshot?.initialMessageSha256
   const autoGreeting = task.channel === 'BOSS' && contact?.contactMode === 'PLATFORM_AUTO_GREETING'
   const policyTask = task.packageId !== undefined
   const observedConversation = task.observedExecutionContext?.conversationId
-  const contactBound = boundReceipt(task, contact) && (!policyTask || hasText(task.outboundClaim)) && (autoGreeting
+  const contactBound = boundReceipt(task, contact) && (!policyTask || hasText(task.outboundClaim)) &&
+    (!offerToday || (task.kind === 'APPLICATION' && hasText(contact.conversationId) && hasText(contact.messageId))) && (autoGreeting
     ? !hasText(contact.initialMessageSha256)
     : (!contact.contactMode || contact.contactMode === 'APPROVED_MESSAGE') &&
       hasText(messageHash) && contact.initialMessageSha256 === messageHash &&
@@ -39,6 +41,28 @@ function projectReceipts(task: Task) {
     cv.conversationId === contact.conversationId && hasText(cv.messageId) && cv.messageId !== contact.messageId &&
     hasText(task.snapshot?.resume?.sha256) && cv.resumeSha256 === task.snapshot?.resume?.sha256
   return { contact: contactBound ? contact : undefined, cv: cvBound ? cv : undefined }
+}
+
+export function projectOfferTodayAnalysis(state: Pick<WorkbenchState, 'candidates' | 'tasks'>) {
+  if (!Array.isArray(state?.candidates?.jobs) || !Array.isArray(state?.tasks)) {
+    throw new Error('OfferToday 投递分析数据不可用。')
+  }
+  const tasks = new Set<string>()
+  const submitted = new Set<string>()
+  const delivered = new Set<string>()
+  for (const task of state.tasks) {
+    if (task?.channel !== 'OFFERTODAY' || task.kind !== 'APPLICATION' || !hasText(task.id)) continue
+    tasks.add(task.id)
+    if (!hasText(task.attemptId)) continue
+    if (task.state === 'SUBMITTED') submitted.add(task.attemptId)
+    if (projectReceipts(task).cv) delivered.add(task.attemptId)
+  }
+  return {
+    candidates: state.candidates.jobs.filter(job => job?.channel === 'OFFERTODAY').length,
+    tasks: tasks.size,
+    submitted: submitted.size,
+    delivered: delivered.size,
+  }
 }
 
 export function projectExecutionAttempts(
